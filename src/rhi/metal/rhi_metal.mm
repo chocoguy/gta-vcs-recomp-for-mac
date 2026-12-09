@@ -23,6 +23,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/QuartzCore.h>
 
 #include <algorithm>
 #include <array>
@@ -30,6 +31,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -717,7 +719,17 @@ namespace rhi
                     else if (m_layer)
                     {
                         if (!m_drawable)
+                        {
+                            // PS2X_RHI_STATS: how long the CPU waits for a free drawable (a queue of shown frames)
+                            const auto t0 = std::chrono::steady_clock::now();
                             m_drawable = [m_layer nextDrawable];
+                            if (m_stats)
+                            {
+                                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                                std::lock_guard<std::mutex> lock(m_timing->mutex);
+                                m_timing->drawableWaitMs.push_back(ms);
+                            }
+                        }
                         if (!m_drawable)
                             m_passSkip = true; // occluded or minimised: nothing to draw into this frame
                         else
@@ -881,6 +893,8 @@ namespace rhi
                     makeOffscreenBack();
             }
 
+            void setFrameInputTime(int64_t ns) override { m_pendingInputNs = ns; }
+
             void present(PresentMode mode) override
             {
                 if (m_inPass)
@@ -897,12 +911,38 @@ namespace rhi
                         std::fprintf(stderr, "[rhi] metal: vertical sync %s\n", sync ? "on" : "off");
                     }
                     if (m_drawable)
+                    {
+                        // PS2X_RHI_STATS: when the frame reached the screen (presentedTime: 0 when it never did)
+                        if (m_stats)
+                        {
+                            std::shared_ptr<Timing> timing = m_timing;
+                            const int64_t inputNs = m_pendingInputNs;
+                            const uint64_t frame = m_frameSerial;
+                            [m_drawable addPresentedHandler:^(id<MTLDrawable> d) {
+                              timing->presented(frame, d.presentedTime, inputNs);
+                            }];
+                        }
                         [m_cmd presentDrawable:m_drawable];
+                    }
                 }
                 dispatch_semaphore_t sem = m_frameSemaphore;
-                [m_cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-                  dispatch_semaphore_signal(sem);
-                }];
+                if (m_stats)
+                {
+                    // PS2X_RHI_STATS: the frame's GPU time and when the GPU finished it (CFTimeInterval: the host's
+                    // mach clock in seconds, as CACurrentMediaTime)
+                    std::shared_ptr<Timing> timing = m_timing;
+                    const int64_t inputNs = m_pendingInputNs;
+                    const uint64_t frame = m_frameSerial;
+                    [m_cmd addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+                      timing->completed(frame, cb.GPUStartTime, cb.GPUEndTime, inputNs);
+                      dispatch_semaphore_signal(sem);
+                    }];
+                }
+                else
+                    [m_cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
+                      dispatch_semaphore_signal(sem);
+                    }];
+                m_pendingInputNs = 0;
                 [m_cmd commit];
                 m_cmd = nil;
                 m_drawable = nil;
@@ -1229,7 +1269,93 @@ namespace rhi
                 m_statFrames = m_statDraws = m_statSuspends = m_statPasses = 0;
                 m_uploadBytes = 0;
                 m_statStart = now;
+                m_timing->report();
             }
+
+            // PS2X_RHI_STATS timing (docs/PERFORMANCE.md): filled from Metal's completion / presentation handlers (other
+            // threads) and from the drawable wait, printed with the per-frame line every 5 s. Times from Metal are
+            // CFTimeInterval on the host's mach clock (CACurrentMediaTime); the input times are steady_clock ns
+            // (ps2x::hostNow). The offset between the two is measured at each report (libc++'s steady_clock is
+            // CLOCK_UPTIME_RAW here, the same clock: the offset reads ~0).
+            struct Timing
+            {
+                std::mutex mutex;
+                std::vector<double> inputToGpuDoneMs, inputToScreenMs, gpuDoneToScreenMs, gpuMs, drawableWaitMs;
+                // GPUEndTime by frame serial, to pair a frame's presentation with its own GPU end
+                std::array<std::pair<uint64_t, CFTimeInterval>, 64> gpuEnds{};
+                uint64_t notPresented = 0;
+                double offsetNs = 0.0; // steady_clock ns - mach seconds x 1e9
+
+                Timing() { calibrate(); }
+
+                void calibrate()
+                {
+                    const double mach = CACurrentMediaTime() * 1e9;
+                    const double steady =
+                        static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+                    offsetNs = steady - mach;
+                }
+
+                double steadyNs(CFTimeInterval t) const { return t * 1e9 + offsetNs; }
+
+                void completed(uint64_t frame, CFTimeInterval start, CFTimeInterval end, int64_t inputNs)
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (end > 0.0 && start > 0.0 && end >= start)
+                        gpuMs.push_back((end - start) * 1e3);
+                    if (end > 0.0 && inputNs > 0)
+                        inputToGpuDoneMs.push_back((steadyNs(end) - static_cast<double>(inputNs)) / 1e6);
+                    gpuEnds[frame % gpuEnds.size()] = {frame, end};
+                }
+
+                void presented(uint64_t frame, CFTimeInterval shown, int64_t inputNs)
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (shown <= 0.0)
+                    {
+                        ++notPresented;
+                        return;
+                    }
+                    if (inputNs > 0)
+                        inputToScreenMs.push_back((steadyNs(shown) - static_cast<double>(inputNs)) / 1e6);
+                    // how long the finished frame waited to be shown (the queue of drawables, the compositor)
+                    const auto &done = gpuEnds[frame % gpuEnds.size()];
+                    if (done.first == frame && done.second > 0.0 && done.second <= shown)
+                        gpuDoneToScreenMs.push_back((shown - done.second) * 1e3);
+                }
+
+                static std::string summary(std::vector<double> &v)
+                {
+                    if (v.empty())
+                        return "-";
+                    std::sort(v.begin(), v.end());
+                    double sum = 0.0;
+                    for (double x : v)
+                        sum += x;
+                    auto at = [&](double q) { return v[std::min(v.size() - 1, static_cast<size_t>(q * static_cast<double>(v.size())))]; };
+                    char text[128];
+                    std::snprintf(text, sizeof(text), "avg %.1f p50 %.1f p95 %.1f max %.1f (%zu)", sum / static_cast<double>(v.size()),
+                                  at(0.5), at(0.95), v.back(), v.size());
+                    return text;
+                }
+
+                void report()
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    std::fprintf(stderr,
+                                 "[rhi] metal timing ms: input to GPU done %s; input to screen %s; GPU done to screen %s; GPU %s; "
+                                 "drawable wait %s; not shown %llu\n",
+                                 summary(inputToGpuDoneMs).c_str(), summary(inputToScreenMs).c_str(), summary(gpuDoneToScreenMs).c_str(),
+                                 summary(gpuMs).c_str(), summary(drawableWaitMs).c_str(), static_cast<unsigned long long>(notPresented));
+                    inputToGpuDoneMs.clear();
+                    inputToScreenMs.clear();
+                    gpuDoneToScreenMs.clear();
+                    gpuMs.clear();
+                    drawableWaitMs.clear();
+                    notPresented = 0;
+                    calibrate();
+                }
+            };
 
             id<MTLDevice> m_device = nil;
             id<MTLCommandQueue> m_queue = nil;
@@ -1287,6 +1413,9 @@ namespace rhi
             uint64_t m_statFrames = 0, m_statDraws = 0, m_statSuspends = 0, m_statPasses = 0;
             double m_uploadBytes = 0.0;
             std::chrono::steady_clock::time_point m_statStart{};
+            // shared with the handlers, which may run after the device is gone
+            std::shared_ptr<Timing> m_timing = std::make_shared<Timing>();
+            int64_t m_pendingInputNs = 0; // setFrameInputTime: the frame about to be presented
         };
 
         MtlTexture::~MtlTexture() = default; // bound textures are held by id: nothing dangles

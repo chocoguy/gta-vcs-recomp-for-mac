@@ -408,6 +408,13 @@ namespace platform
             }
             g_mouseMovedNs = SDL_GetTicksNS();
             SDL_ShowWindow(g_window);
+            // PS2X_WINDOW_ON_TOP=1 (tools/latency.py): above every other window, so macOS presents its frames - a fully
+            // covered window gets none, and no presentation times
+            if (const char *top = std::getenv("PS2X_WINDOW_ON_TOP"); top && top[0] == '1')
+            {
+                SDL_SetWindowAlwaysOnTop(g_window, true);
+                SDL_RaiseWindow(g_window);
+            }
             SDL_SyncWindow(g_window);
             if (!placed)
                 notePlacement();

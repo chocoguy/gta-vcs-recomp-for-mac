@@ -949,6 +949,49 @@ Retina window. `tools/bench.py` from a new game (this Mac has no Fort Baxter car
   the frame.
 - Not measured yet: `cruise.py` (needs a card), uncapped frame rates, a quick (no LTO) build.
 
+### 33. Apple Silicon: input to screen on Metal, measured (2026-12-08)
+
+The Apple-Silicon-only fork's first step (DECISIONS.md 2026-12-08): the user felt an input delay on their Mac, and the
+Metal backend had no way to say how much there was - the input-delay report (section 19) was the Vulkan backend's.
+Now `PS2X_RHI_STATS=1` prints a Metal timing line every 5 s (`rhi_metal.mm`, `Timing`):
+
+- **input to GPU done**: the frame's input snapshot (`setFrameInputTime`, the RHI hook Vulkan used) to its command
+  buffer's `GPUEndTime`. Metal's times are seconds on the host's mach clock (`CACurrentMediaTime`); libc++'s
+  `steady_clock` is the same clock here (the offset between the two is measured at each report and reads ~0).
+- **input to screen**: to the drawable's `presentedTime` (`addPresentedHandler`): when the frame reached the display.
+- **GPU done to screen**: the same frame's GPU end to its presentation - the time a finished frame waits in the
+  drawables' queue (paired by frame number: a later frame's GPU end can come before an earlier one is shown).
+- **GPU** (`GPUStartTime` to `GPUEndTime`) and **drawable wait** (the CPU blocked in `nextDrawable`).
+
+`tools/latency.py` runs it: the game in a window kept on top (`PS2X_WINDOW_ON_TOP=1` - macOS presents nothing for a
+fully covered window, and then there are no presentation times), a new game or the card copy, the bench's first city
+spot at noon, `PS2X_FRAME_STATS=0`; the median of the reports' p50 / p95, and gs_hw's split of the part before the GPU.
+
+The user's Mac: an **Apple M5** (10 cores, 24 GB), a **Dell S2725QS at 120 Hz** (4K, HiDPI), macOS 27, the ThinLTO
+build, frame-rate independent timing (the default), windowed unless said. p50 / p95 in ms:
+
+| setting | input -> GPU done | GPU done -> screen | input -> screen | game build / waiting for the main thread |
+|---|---|---|---|---|
+| 60 fps, vertical sync on (the default) | 25.4 / 26.8 | ~10 | **35.1 / 43.5** | 4.1 / 12.6 |
+| 60 fps, vertical sync off | 24.9 / 26.7 | ~5 | 28.0 / 36.4 | 4.0 / 13.2 |
+| Display refresh (120), vertical sync on | 22.7 / 23.3 | 25.6 | **40.2-48.4 / 48.5** | 3.1 / 5.3 |
+| Display refresh (120), vsync on, full screen | 22.8 / 22.9 | 25.6 | **48.8 / 48.9** | 2.7 / 5.7 |
+
+What it shows:
+- **At 120 fps a finished frame waits three refreshes** (25.6 ms) to be shown, and the CPU blocks ~6-7 ms a frame in
+  `nextDrawable`: the layer's three drawables are all queued. The game's timer (`SDL_DelayPrecise` at the cap) and the
+  display's refresh are two clocks; producing at the display's rate fills the queue for good (the backlog of section
+  19, one level further down). Running faster made the delay *worse* than at 60.
+- **At 60 a finished frame waits ~13 ms for the main thread** (queued -> taken): the frame lead (section 19) aims at
+  the timer's deadline, which is not where the display takes the frame.
+- Two runs of the same setting differ by up to ~7 ms (35.1 and 28.6 at 60 with vsync): where the timer's phase lands
+  against the display's refresh decides it - the two-clock problem again.
+- The GPU is not the limit (6 ms a frame), nor the game (3-4 ms from input to a queued frame; the bench below).
+
+`tools/bench.py` (new game - no card on this Mac), 60 fps cap: game thread 3.1-3.9 ms, render worker 1.6-2.3, GS stage
+1.2-2.3, 554-1,324 draws (the M1's numbers in section 32 were 3.7-4.5 / 2.3-3.6 / 2.1-3.9). Reference scenes:
+`build/scenes/mac_base` (the build before the fork's changes).
+
 ## Next
 
 - **The heavy views (~120 fps)**: the game thread's chain submission there (1.4-1.6 ms: the VIF1 chain copy, the walker
