@@ -519,11 +519,7 @@ namespace ps2_stubs
 
         std::time_t now = std::time(nullptr);
         std::tm localTm{};
-#ifdef _WIN32
-        localtime_s(&localTm, &now);
-#else
         localtime_r(&now, &localTm);
-#endif
 
         // sceCdCLOCK format (BCD fields).
         clockData[0] = 0;

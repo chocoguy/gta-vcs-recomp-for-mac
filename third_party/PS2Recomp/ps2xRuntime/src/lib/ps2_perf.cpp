@@ -116,11 +116,7 @@ namespace ps2perf
         {
             const std::time_t now = std::time(nullptr);
             std::tm tm{};
-#if defined(_WIN32)
-            localtime_s(&tm, &now);
-#else
             localtime_r(&now, &tm);
-#endif
             char buf[64];
             std::strftime(buf, sizeof(buf), "perf_%Y%m%d_%H%M%S.csv", &tm);
             return buf;

@@ -12,8 +12,4 @@
 // (docs/MACOS.md, 2026-11-12). arm64 saves its callee-saved registers in pairs (stp / ldp).
 #pragma once
 
-#if defined(__clang__) && (defined(__x86_64__) || defined(_M_X64)) && !defined(PS2X_GUEST_CC_DEFAULT)
-#define PS2_GUEST_CC __attribute__((preserve_none))
-#else
 #define PS2_GUEST_CC
-#endif

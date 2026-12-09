@@ -1,10 +1,9 @@
 // SDL3 implementation of platform.h.
 #include "platform/platform.h"
+#include "platform/display_link.h"
 #include "platform/deflate.h"
 
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_vulkan.h>
-#if defined(__APPLE__)
 #include <SDL3/SDL_metal.h>
 namespace platform
 {
@@ -13,7 +12,6 @@ namespace platform
         SDL_MetalView g_metalView = nullptr; // the Metal renderer's view and layer (metalLayer)
     }
 }
-#endif
 
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -75,6 +73,11 @@ namespace platform
         FrameLead g_atLead = nullptr;
         bool g_leadRan = false;
         bool g_slept = false; // the last waitNextFrame waited (frameSlept)
+        // display-locked pacing (setDisplayPaced), main thread
+        bool g_displayPaced = false;
+        int64_t g_renderBudgetNs = 12000000; // setRenderBudget; until measured, 12 ms
+        int64_t g_lastTargetNs = 0, g_presentTargetNs = 0;
+        bool g_pacingReported = false, g_pacingByDisplay = false;
         // keyPressed edges seen by input refreshes between frames, reported at the next frame-start pump
         std::array<bool, KEY_COUNT> g_edgesPending{};
         uint64_t g_mouseMovedNs = 0;
@@ -382,11 +385,9 @@ namespace platform
             std::fprintf(stderr, "[platform] no audio: %s\n", SDL_GetError());
 
         // created hidden, placed, then shown: no flash at the default place
-        SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | (desc.vulkan ? SDL_WINDOW_VULKAN : 0);
-#if defined(__APPLE__)
+        SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
         // macOS: Metal (metalLayer), and the Retina screen's own pixels (the window's size stays in points)
         flags |= SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-#endif
         g_window = SDL_CreateWindow(desc.title, desc.width, desc.height, flags);
         if (!g_window)
         {
@@ -408,6 +409,13 @@ namespace platform
             }
             g_mouseMovedNs = SDL_GetTicksNS();
             SDL_ShowWindow(g_window);
+            // PS2X_WINDOW_ON_TOP=1 (tools/latency.py): above every other window, so macOS presents its frames - a fully
+            // covered window gets none, and no presentation times
+            if (const char *top = std::getenv("PS2X_WINDOW_ON_TOP"); top && top[0] == '1')
+            {
+                SDL_SetWindowAlwaysOnTop(g_window, true);
+                SDL_RaiseWindow(g_window);
+            }
             SDL_SyncWindow(g_window);
             if (!placed)
                 notePlacement();
@@ -443,11 +451,10 @@ namespace platform
         if (g_gamepad)
             SDL_CloseGamepad(g_gamepad);
         g_gamepad = nullptr;
-#if defined(__APPLE__)
+        vsync::stop();
         if (g_metalView)
             SDL_Metal_DestroyView(g_metalView);
         g_metalView = nullptr;
-#endif
         if (g_window)
             SDL_DestroyWindow(g_window);
         g_window = nullptr;
@@ -456,58 +463,25 @@ namespace platform
 
     bool ready() { return g_window != nullptr; }
 
-    void *nativeWindow()
-    {
-        if (!g_window)
-            return nullptr;
-#if defined(_WIN32)
-        return SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
-#else
-        return nullptr;
-#endif
-    }
-
     bool windowHidden() { return g_hiddenWindow; }
 
-#if defined(__APPLE__)
     void *metalLayer()
     {
         if (!g_window)
             return nullptr;
         if (!g_metalView)
+        {
             g_metalView = SDL_Metal_CreateView(g_window);
+            // the display's refresh, for display-locked pacing (an SDL_MetalView is the window's NSView)
+            if (g_metalView && !g_hiddenWindow)
+                vsync::start(g_metalView);
+        }
         if (!g_metalView)
         {
             std::fprintf(stderr, "[platform] SDL_Metal_CreateView: %s\n", SDL_GetError());
             return nullptr;
         }
         return SDL_Metal_GetLayer(g_metalView);
-    }
-#else
-    void *metalLayer() { return nullptr; }
-#endif
-
-    const char *const *vulkanInstanceExtensions(uint32_t *count)
-    {
-        Uint32 n = 0;
-        const char *const *names = SDL_Vulkan_GetInstanceExtensions(&n);
-        if (count)
-            *count = names ? n : 0;
-        if (!names)
-            std::fprintf(stderr, "[platform] SDL_Vulkan_GetInstanceExtensions: %s\n", SDL_GetError());
-        return names;
-    }
-
-    bool vulkanCreateSurface(void *instance, uint64_t *surface)
-    {
-        VkSurfaceKHR made{};
-        if (!g_window || !SDL_Vulkan_CreateSurface(g_window, static_cast<VkInstance>(instance), nullptr, &made))
-        {
-            std::fprintf(stderr, "[platform] SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
-            return false;
-        }
-        *surface = reinterpret_cast<uint64_t>(made);
-        return true;
     }
 
     namespace
@@ -728,10 +702,90 @@ namespace platform
 
     void delayPrecise(uint64_t ns) { SDL_DelayPrecise(ns); }
 
+    namespace
+    {
+        int64_t steadyNowNs()
+        {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+
+        // Sleeps until `startNs` (steady_clock), calling the frame lead's callback `leadNs` before it when that is still
+        // ahead (waitNextFrame's contract)
+        void sleepUntilFrameStart(int64_t startNs)
+        {
+            const int64_t now = steadyNowNs();
+            g_leadRan = false;
+            g_slept = false;
+            if (startNs <= now)
+                return;
+            g_slept = true;
+            const int64_t lead = static_cast<int64_t>(g_leadNs);
+            if (g_atLead && lead > 0 && startNs - lead > now)
+            {
+                SDL_DelayPrecise(static_cast<uint64_t>(startNs - lead - now));
+                g_atLead();
+                g_leadRan = true;
+            }
+            const int64_t after = steadyNowNs();
+            if (startNs > after)
+                SDL_DelayPrecise(static_cast<uint64_t>(startNs - after));
+        }
+
+        // Display-locked pacing (docs/PERFORMANCE.md 34): the host frame for the refresh `interval` refreshes after the
+        // last one's, started its render budget before it. False when the display's refresh isn't known (the timer).
+        bool waitForDisplay(uint64_t framePeriodNs)
+        {
+            static const bool allowed = [] {
+                const char *e = std::getenv("VCS_DISPLAY_LINK");
+                return !(e && e[0] == '0');
+            }();
+            int64_t refresh = 0, period = 0;
+            if (!allowed || !g_displayPaced || g_hiddenWindow || !vsync::latest(refresh, period))
+            {
+                g_lastTargetNs = 0;
+                return false;
+            }
+            // whole refreshes per host frame: a 60 cap on a 120 Hz display shows each frame for two
+            const int64_t interval = std::max<int64_t>(1, (static_cast<int64_t>(framePeriodNs) + period / 2) / period);
+            const int64_t now = steadyNowNs();
+            int64_t target = g_lastTargetNs ? g_lastTargetNs + interval * period : refresh + period;
+            target = refresh + ((target - refresh + period / 2) / period) * period; // on the display's grid
+            // a frame that can no longer make its refresh goes to the next one (late, not queued behind another)
+            while (target - g_renderBudgetNs < now)
+                target += period;
+            // never far ahead: the display link's phase moved (another display, a mode change)
+            if (target - now > g_renderBudgetNs + 2 * interval * period)
+                target = refresh + ((now + g_renderBudgetNs - refresh) / period + 1) * period;
+            g_lastTargetNs = target;
+            g_presentTargetNs = target;
+            sleepUntilFrameStart(target - g_renderBudgetNs);
+            return true;
+        }
+    }
+
+    void setDisplayPaced(bool on) { g_displayPaced = on; }
+
+    void setRenderBudget(int64_t ns) { g_renderBudgetNs = std::clamp<int64_t>(ns, 2000000, 100000000); }
+
+    int64_t presentTargetNs() { return g_presentTargetNs; }
+
     void waitNextFrame()
     {
         // 60 host frames per second by default, as raylib's SetTargetFPS(60) did; setFrameRate changes it
         const uint64_t kPeriodNs = g_framePeriodNs.load(std::memory_order_relaxed);
+        const bool byDisplay = waitForDisplay(kPeriodNs);
+        if (byDisplay != g_pacingByDisplay || !g_pacingReported)
+        {
+            g_pacingReported = true;
+            g_pacingByDisplay = byDisplay;
+            std::fprintf(stderr, "[platform] host frames paced by %s\n", byDisplay ? "the display's refresh" : "the timer");
+        }
+        if (byDisplay)
+        {
+            g_nextFrameNs = 0;
+            return;
+        }
+        g_presentTargetNs = 0;
         const uint64_t now = SDL_GetTicksNS();
         g_nextFrameNs = g_nextFrameNs ? g_nextFrameNs + kPeriodNs : now + kPeriodNs;
         g_leadRan = false;

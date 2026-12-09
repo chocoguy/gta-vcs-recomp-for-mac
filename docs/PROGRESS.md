@@ -1135,6 +1135,26 @@ Python scripts still usable on their own. docs/LAUNCHER.md has the whole of it; 
       Not checked here: the Linux SPIR-V (now the pinned glslang's, not the distribution's) on Linux, and a macOS game
       build - CI and the user's Mac.
 
+## The Apple Silicon fork (started 2026-12-08)
+
+The repository is a port for Apple Silicon Macs only from here on (DECISIONS.md 2026-12-08); the plan's milestones:
+
+- [x] F1 - Metal input-to-screen and GPU timing (`PS2X_RHI_STATS`), `tools/latency.py`, the Mac's baseline
+      (PERFORMANCE.md 33): 35 ms input to screen at 60 fps with vsync, 40-49 ms at 120 - a full drawable queue.
+- [x] F2 - Windows, Linux, x86, Vita and Android code removed: D3D11 / Vulkan / paraLLEl-GS, ~1,400 lines of platform
+      branches in src/ and the runtime (`unifdef`), ~650 lines of toolchain.py, the Windows / Linux tools, CI jobs and
+      docs/LINUX.md; macOS 26 as the deployment target. Checked: a fresh build (no new warnings), `--iop-tests`,
+      `scenes.py compare` against F1's capture (the pause map 0.13; the loading screen's picture is chosen at random),
+      `PS2X_HLE_VERIFY` / `PS2X_VU0_VERIFY`. Not run: the rig's gameplay checks (controls_check, hud_check, menu_check,
+      trainer_check, saves.py) - this Mac has no Fort Baxter card yet (a save can't be made before the first mission is
+      passed; a script-made one stays in that mission).
+- [ ] F3 - presentation on the display's clock (CAMetalDisplayLink)
+- [ ] F4 - the platform layer in AppKit / GameController / CoreAudio (no SDL3)
+- [ ] F5 - a PC-style on-foot camera
+- [ ] F6 - Metal features behind the RHI (MSL source, framebuffer fetch, pipeline cache)
+- [ ] F7 - the SwiftUI installer
+- [ ] F8 - docs, soak, final checks
+
 ## Useful switches
 | Env var | Effect |
 |---|---|

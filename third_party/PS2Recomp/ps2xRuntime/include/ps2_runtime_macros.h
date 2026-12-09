@@ -4,13 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <bit>
-#if defined(_MSC_VER)
-#include <intrin.h>
-#elif defined(USE_SSE2NEON)
 #include "sse2neon.h"
-#else
-#include <immintrin.h> // For SSE/AVX intrinsics
-#endif
 
 #include "ps2_runtime.h"
 
@@ -150,11 +144,7 @@ static inline uint32_t ps2_plzcw32(uint32_t x)
 // One case is left to the host: ADD.S/SUB.S/MUL.S and the vector operations do not look for an operand with
 // exponent 0 and a non-zero mantissa, so it takes part with its tiny host value instead of as zero.
 // Checked against the hardware results in ps2autotests (tests/cpu/ee_fpu).
-#if defined(_MSC_VER)
-#define PS2_FLOAT_NOINLINE __declspec(noinline)
-#else
 #define PS2_FLOAT_NOINLINE __attribute__((noinline))
-#endif
 
 constexpr uint32_t PS2_FLOAT_MAX_BITS = 0x7FFFFFFFu;
 constexpr uint32_t PS2_FLOAT_EXP_MASK = 0x7F800000u;
@@ -685,18 +675,10 @@ inline __m128i ps2_paddsw(__m128i a, __m128i b)
     overflow = _mm_srai_epi32(overflow, 31);
     __m128i input_sign = _mm_srai_epi32(a, 31);
     // Select saturation value based on overflow sign.
-    #if defined(__SSE4_1__)
-    __m128i sat = _mm_blendv_epi8(
-        _mm_set1_epi32(INT32_MAX),
-        _mm_set1_epi32(INT32_MIN),
-        input_sign);
-    return _mm_blendv_epi8(sum, sat, overflow);
-    #else
     __m128i sat = _mm_or_si128(_mm_and_si128(input_sign, _mm_set1_epi32(INT32_MIN)),
                                _mm_andnot_si128(input_sign, _mm_set1_epi32(INT32_MAX)));
     return _mm_or_si128(_mm_and_si128(overflow, sat),
                         _mm_andnot_si128(overflow, sum));
-    #endif
 }
 #define PS2_PADDSW(a, b) ps2_paddsw((__m128i)(a), (__m128i)(b))
 
@@ -711,18 +693,10 @@ inline __m128i ps2_psubsw(__m128i a, __m128i b)
     overflow = _mm_srai_epi32(overflow, 31);
     __m128i input_sign = _mm_srai_epi32(a, 31);
     // Select saturation value based on overflow sign.
-    #if defined(__SSE4_1__)
-    __m128i sat = _mm_blendv_epi8(
-        _mm_set1_epi32(INT32_MAX),
-        _mm_set1_epi32(INT32_MIN),
-        input_sign);
-    return _mm_blendv_epi8(diff, sat, overflow);
-    #else
     __m128i sat = _mm_or_si128(_mm_and_si128(input_sign, _mm_set1_epi32(INT32_MIN)),
                                _mm_andnot_si128(input_sign, _mm_set1_epi32(INT32_MAX)));
     return _mm_or_si128(_mm_and_si128(overflow, sat),
                         _mm_andnot_si128(overflow, diff));
-    #endif
 
 }
 #define PS2_PSUBSW(a, b) ps2_psubsw((__m128i)(a), (__m128i)(b))

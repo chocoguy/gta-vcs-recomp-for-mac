@@ -8,9 +8,6 @@ set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
 set(SDL_TESTS OFF CACHE BOOL "" FORCE)
 set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-# Linux: XTest only serves SDL's global mouse warp (the game captures the mouse through XInput2's relative motion);
-# off, so the build needs one package less (SDL stops at a missing one it was asked for)
-set(SDL_X11_XTEST OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     SDL3
     GIT_REPOSITORY "https://github.com/libsdl-org/SDL.git"
@@ -42,8 +39,11 @@ set(VCS_IMGUI_BACKENDS_DIR "${imgui_SOURCE_DIR}/backends" CACHE INTERNAL "")
 add_library(vcs_platform STATIC
     platform_sdl3.cpp
     deflate.cpp
+    display_link.mm
     "${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
 )
+# the display's refresh times (CADisplayLink: docs/PERFORMANCE.md 34); Objective-C++ with ARC
+set_source_files_properties(display_link.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_include_directories(vcs_platform PUBLIC "${CMAKE_SOURCE_DIR}/src"
                            PRIVATE "${imgui_SOURCE_DIR}/backends")
-target_link_libraries(vcs_platform PUBLIC imgui PRIVATE SDL3::SDL3-static)
+target_link_libraries(vcs_platform PUBLIC imgui PRIVATE SDL3::SDL3-static "-framework AppKit" "-framework QuartzCore")

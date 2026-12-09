@@ -21,19 +21,6 @@
 #include <vector>
 #include "runtime/ps2_host_std.h"
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-using SocketHandle = SOCKET;
-static constexpr SocketHandle kNoSocket = INVALID_SOCKET;
-static void closeSocket(SocketHandle s) { closesocket(s); }
-#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -41,7 +28,6 @@ static void closeSocket(SocketHandle s) { closesocket(s); }
 using SocketHandle = int;
 static constexpr SocketHandle kNoSocket = -1;
 static void closeSocket(SocketHandle s) { close(s); }
-#endif
 // [gta-recomp] a client gone before its reply (a killed gamectl.py) must not end the game with SIGPIPE
 #if defined(MSG_NOSIGNAL)
 static constexpr int kSendFlags = MSG_NOSIGNAL;
@@ -301,20 +287,13 @@ namespace ps2control
             return;
         const char *portEnv = std::getenv("PS2X_CONTROL_PORT");
         const int port = portEnv && *portEnv ? std::atoi(portEnv) : 47615;
-#if defined(_WIN32)
-        WSADATA wsa;
-        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
-            return;
-#endif
         g_listen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (g_listen == kNoSocket)
             return;
-#if !defined(_WIN32)
         // [gta-recomp] a game started right after another may bind while the old connections are in TIME_WAIT (on
         // POSIX this never lets two games listen at once; on Windows SO_REUSEADDR would, so it stays off there)
         const int reuse = 1;
         setsockopt(g_listen, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-#endif
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_port = htons(static_cast<uint16_t>(port));

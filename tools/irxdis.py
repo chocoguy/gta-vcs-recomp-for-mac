@@ -218,7 +218,7 @@ def decompile(path, out):
     import tempfile
     image, size, stubs = load(path)
     ghidra = tc.ghidra_home("GHIDRA_INSTALL_DIR")
-    headless = os.path.join(ghidra, "support", "analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless")
+    headless = os.path.join(ghidra, "support", "analyzeHeadless")
     work = tempfile.mkdtemp(prefix="irxdis_")
     bin_path = os.path.join(work, os.path.basename(path) + ".bin")
     with open(bin_path, "wb") as f:

@@ -1,8 +1,9 @@
 # macOS
 
-The native macOS build: the same source, the same `python3 tools/build.py` pipeline and the same game as on Windows
-and Linux, for **Apple Silicon** (M1 and newer). The game and the launcher draw with **Metal** (`src/rhi/metal`,
-`launcher/render/metal`). Decisions: DECISIONS.md, 2026-11-12. Intel Macs are not supported.
+The platform of this port: **Apple Silicon Macs only** (M1 and newer), **macOS 26 or newer**. Since 2026-12-08 the
+repository is a hard fork of the Windows / Linux / macOS project with the other platforms' code removed (DECISIONS.md
+2026-12-08; the macOS port itself: 2026-11-12). The game and the launcher draw with **Metal** (`src/rhi/metal`). Intel
+Macs are not supported.
 
 ## Building
 
@@ -34,7 +35,8 @@ part of that check:
   never taken: its bitcode can't go through Apple's linker for ThinLTO.
 - **Flags** (`ps2xRuntime/cmake/ReleaseMode.cmake`): `PS2X_CPU=ARM64` = `-mcpu=apple-m1`; `-ffp-contract=off` and
   `-fno-strict-aliasing` in **every** configuration (arm64 always has FMA; the PS2 rounds a multiply-add twice);
-  ThinLTO through ld64 (`-cache_path_lto`, `-object_path_lto`). The deployment target is macOS 13 (Metal 3).
+  ThinLTO through ld64 (`-cache_path_lto`, `-object_path_lto`). The deployment target is macOS 26
+  (`toolchain.MACOS_DEPLOYMENT_TARGET`; a build tree set up for another is set up again).
 - **The SSE code**: the generated C++ is the same as on x86. Its SSE intrinsics run through sse2neon
   (`USE_SSE2NEON`, `third_party/PS2Recomp/CMakeLists.txt`) with `SSE2NEON_PRECISE_MINMAX / DIV / SQRT / DP`: PS2
   floats with an all-ones exponent are NaN on the host and go through `minps` / `maxps`, whose NaN rule the precise
@@ -78,16 +80,16 @@ Core Text, no third-party code (docs/LAUNCHER.md "macOS"). The window keeps macO
 title bar. Its Build tools step installs the Command Line Tools (`build.py --install-deps` runs `xcode-select
 --install`). `--self-test` and `--screenshot` work as on the other platforms.
 
-## Differences from Windows / Linux, and why
+## How the Mac does what the other platforms did
 
-| Area | Windows | Linux | macOS | Why |
-|---|---|---|---|---|
-| Renderer | D3D11 | Vulkan | Metal | Each platform's own API; Vulkan on macOS would need MoltenVK |
-| Shaders | DXBC (d3dcompiler_47) | SPIR-V (glslang) | MSL text (glslang + SPIRV-Cross, committed), compiled at run time | One HLSL source |
-| SSE | native | native | sse2neon (precise) | arm64 |
-| Rounding mode | MXCSR | MXCSR | FPCR | arm64 |
-| Write watch | `GetWriteWatch` | userfaultfd, opt-in | off | No gain measured on Linux; 16 KB pages here |
-| Card creation time | `GetFileAttributesExW` | `statx` | `st_birthtimespec` | The card's directory order |
+| Area | macOS | Why |
+|---|---|---|
+| Renderer | Metal | The platform's own API (no MoltenVK) |
+| Shaders | MSL text (committed), compiled by the OS at run time | The Command Line Tools have no Metal compiler |
+| SSE | sse2neon (precise) | The recompiled code keeps the EE's registers in SSE types |
+| Rounding mode | FPCR | arm64 |
+| Write watch | off | No gain measured on Linux; 16 KB pages here |
+| Card creation time | `st_birthtimespec`, and the cards' `.ps2x-order` | The card's directory order |
 
 ## Work list
 

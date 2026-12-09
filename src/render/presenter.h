@@ -23,11 +23,10 @@ namespace present
         bool linear = false; // bilinear filtering when scaled
     };
 
-    // The renderer (RHI backend) to start with: VCS_RHI=d3d11|vulkan|null for one run, else the Graphics > Renderer
+    // The renderer (RHI backend) to start with: VCS_RHI=metal|null for one run, else the Graphics > Renderer
     // setting (setBackend, before init), else rhi::defaultBackend(). One the build lacks falls back to the default.
     void setBackend(int backend); // rhi::Backend
     int backend();                // rhi::Backend init uses (or used)
-    bool backendNeedsVulkanWindow(); // platform::WindowDesc::vulkan
     // The graphics card on a PC with more than one (Graphics > Graphics card; before init): an rhi::Gpu id.
     void setGpu(int id);
 
@@ -49,6 +48,8 @@ namespace present
                     float frameAspect = 0.0f);
     void present();
     void setFrameInputTime(int64_t steadyNs); // the shown frame's input snapshot (rhi::Device::setFrameInputTime)
+    void setPresentTime(int64_t steadyNs);    // the refresh it is for (rhi::Device::setPresentTime; 0: when ready)
+    int64_t gpuFrameNs();                     // recent frames' GPU time, 95th percentile (rhi::Device::gpuFrameNs)
     // How present() shows frames (the Display > Vertical sync setting; main thread).
     void setPresentMode(int mode); // rhi::Device::PresentMode: 0 Immediate, 1 Vsync, 2 Tearing
 

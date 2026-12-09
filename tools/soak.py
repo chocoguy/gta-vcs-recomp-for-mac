@@ -15,11 +15,11 @@ import csv
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import memcheck  # noqa: E402
 import rig  # noqa: E402
 
 ROOT = rig.ROOT
@@ -27,19 +27,14 @@ SPOTS = [(-600.0, 600.0), (325.0, 425.0), (75.0, 175.0), (-1175.0, -325.0), (575
 
 
 def game_pid(runner_pid):
-    """vcs.exe started by run.py (the rig's process)."""
-    out = subprocess.run(["powershell", "-NoProfile", "-Command",
-                          "(Get-CimInstance Win32_Process -Filter 'ParentProcessId=%d' | Where-Object Name -eq 'vcs.exe')"
-                          ".ProcessId" % runner_pid], capture_output=True, text=True).stdout.strip()
-    return int(out.split()[0]) if out else None
+    """vcs started by run.py (the rig's process)."""
+    return memcheck.game_pid(runner_pid)
 
 
 def memory_mb(pid):
-    """(private bytes, working set) in MB"""
-    out = subprocess.run(["powershell", "-NoProfile", "-Command",
-                          "$p = Get-Process -Id %d -ErrorAction SilentlyContinue; if ($p) { \"$($p.PrivateMemorySize64) "
-                          "$($p.WorkingSet64)\" }" % pid], capture_output=True, text=True).stdout.split()
-    return (int(out[0]) / 2**20, int(out[1]) / 2**20) if len(out) == 2 else (None, None)
+    """(physical footprint, resident size) in MB (tools/memcheck.py: Activity Monitor's Memory column)"""
+    got = memcheck.memory(pid)
+    return (got[0], got[1]) if got else (None, None)
 
 
 def main():

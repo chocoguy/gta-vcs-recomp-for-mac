@@ -1,27 +1,26 @@
 #!/usr/bin/env python3
-"""The Vulkan (SPIR-V) and Metal (MSL) shaders, compiled once and committed - no shader compiler on a player's machine
+"""The Metal (MSL) shaders, compiled once and committed - no shader compiler on a player's machine
 (DECISIONS.md 2026-11-27). Standard library only.
 
     python tools/shaders.py build              compile every shader of the manifests into their compiled/ folders
                                                (glslang + SPIRV-Cross from tools/shader_tools.py, built the first time)
     python tools/shaders.py check [--rebuild]  are compiled/ current? (exit 0 / 1); --rebuild also compiles everything
                                                and compares byte for byte (CI: the outputs are the same on every host)
-    python tools/shaders.py header --spirv F.spv | --msl F.metal --name N --source S --out H [--entry E -D ...]
-                                               the C header the build includes (what tools/hlsl_spirv.py /
-                                               tools/hlsl_msl.py write from a live compile)
+    python tools/shaders.py header --msl F.metal --name N --source S --out H [--entry E -D ...]
+                                               the C header the build includes (what tools/hlsl_msl.py writes from a
+                                               live compile)
 
 The manifests: src/render/shaders/shaders.txt (the game) and launcher/render/shaders.txt (the launcher) - one line per
 shader, `file entry profile name header [DEFINE=VALUE ...]`, and `target-env vulkan1.x`. Next to each, compiled/ holds
-spirv/<header>.spv, msl/<header>.metal and manifest.json: the hash of what they were made from (the HLSL in the
-manifest's folder, the manifest, the converting scripts, the compilers' pins). D3D11's DXBC is still compiled at build
-time, with Windows' own d3dcompiler (tools/hlsl_dxbc.py).
+msl/<header>.metal and manifest.json: the hash of what they were made from (the HLSL in the manifest's folder, the
+manifest, the converting scripts, the compilers' pins). glslang turns the HLSL into SPIR-V on the way (hlsl_spirv.py);
+the SPIR-V itself is no longer kept (the Vulkan backend went: DECISIONS.md 2026-12-08).
 """
 import argparse
 import hashlib
 import json
 import os
 import shutil
-import struct
 import sys
 import tempfile
 
@@ -29,7 +28,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import hlsl_msl  # noqa: E402
-import hlsl_spirv  # noqa: E402
 
 MANIFESTS = ["src/render/shaders/shaders.txt", "launcher/render/shaders.txt"]
 # what the outputs depend on besides the manifest's own folder
@@ -95,14 +93,13 @@ def outputs(manifest):
     _, shaders = read_manifest(manifest)
     out = {}
     for s in shaders:
-        out["spirv/%s.spv" % s.base] = (s, "spirv")
         out["msl/%s.metal" % s.base] = (s, "msl")
     return out
 
 
 def compile_all(manifest, programs, into):
     """Every output of the manifest into the folder `into`."""
-    target_env, shaders = read_manifest(manifest)
+    _, shaders = read_manifest(manifest)
     folder = os.path.dirname(manifest)
     work = tempfile.mkdtemp(prefix="vcs_shaders_")
     try:
@@ -110,15 +107,10 @@ def compile_all(manifest, programs, into):
             source = os.path.join(folder, s.file)
             path = os.path.join(into, rel)
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            if kind == "spirv":
-                words = hlsl_spirv.compile_spirv(programs["glslang"], s.stage, s.entry, s.defines, source, target_env, work)
-                with open(path, "wb") as f:
-                    f.write(struct.pack("<%dI" % len(words), *words))
-            else:
-                msl = hlsl_msl.compile_msl(programs["glslang"], programs["spirv_cross"], s.stage, s.entry, s.defines,
-                                           source, work)
-                with open(path, "w", encoding="utf-8", newline="\n") as f:
-                    f.write(msl)
+            msl = hlsl_msl.compile_msl(programs["glslang"], programs["spirv_cross"], s.stage, s.entry, s.defines,
+                                       source, work)
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(msl)
             print("[shaders] %s" % _show(path))
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -192,14 +184,9 @@ def check(rebuild=False, warn=False, stamp=None, manifests=None):
 
 
 def header(a):
-    if a.spirv:
-        with open(a.spirv, "rb") as f:
-            words = hlsl_spirv.words_of(f.read())
-        hlsl_spirv.write_header(a.out, a.name, words, a.source)
-    else:
-        with open(a.msl, encoding="utf-8") as f:
-            msl = f.read()
-        hlsl_msl.write_header(a.out, a.name, msl, a.source, a.entry, a.defines)
+    with open(a.msl, encoding="utf-8") as f:
+        msl = f.read()
+    hlsl_msl.write_header(a.out, a.name, msl, a.source, a.entry, a.defines)
 
 
 def main():
@@ -213,9 +200,7 @@ def main():
     c.add_argument("--stamp", help="write this file (the build's dependency)")
     c.add_argument("--manifest", action="append", help="only this manifest (repository-relative)")
     h = sub.add_parser("header")
-    g = h.add_mutually_exclusive_group(required=True)
-    g.add_argument("--spirv")
-    g.add_argument("--msl")
+    h.add_argument("--msl", required=True)
     h.add_argument("--name", required=True)
     h.add_argument("--source", required=True)
     h.add_argument("--out", required=True)

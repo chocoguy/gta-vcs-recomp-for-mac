@@ -43,9 +43,7 @@
 
 #include "imgui.h"
 
-#if defined(__APPLE__)
 #include <mach-o/dyld.h> // _NSGetExecutablePath
-#endif
 
 #include <algorithm>
 #include <cfloat>
@@ -60,11 +58,6 @@
 #include <string>
 #include <vector>
 
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#endif
 
 #if defined(PS2X_PGO_GEN)
 extern "C" int __llvm_profile_write_file(void); // clang's profile runtime (instrumented build, tools/build.py --opt pgo)
@@ -123,17 +116,6 @@ namespace
 
     fs::path exeDirectory()
     {
-#if defined(_WIN32)
-        wchar_t buffer[MAX_PATH];
-        const DWORD n = GetModuleFileNameW(nullptr, buffer, MAX_PATH);
-        if (n > 0 && n < MAX_PATH)
-            return fs::path(buffer).parent_path();
-#elif defined(__linux__)
-        std::error_code ec;
-        const fs::path self = fs::read_symlink("/proc/self/exe", ec);
-        if (!ec && !self.empty())
-            return self.parent_path();
-#elif defined(__APPLE__)
         uint32_t size = 0;
         _NSGetExecutablePath(nullptr, &size);
         std::string buffer(size, '\0');
@@ -144,7 +126,6 @@ namespace
             if (!ec && !self.empty())
                 return self.parent_path();
         }
-#endif
         return fs::current_path();
     }
 
@@ -153,13 +134,8 @@ namespace
         // VCS_DATA_DIR: another save / cache folder (scripted test runs start from an empty memory card)
         if (const char *dir = std::getenv("VCS_DATA_DIR"); dir && *dir)
             return fs::path(dir);
-#if defined(_WIN32)
-        if (const char *local = std::getenv("LOCALAPPDATA"))
-            return fs::path(local) / "VCSRecomp";
-#elif defined(__APPLE__)
         if (const char *home = std::getenv("HOME"); home && *home == '/')
             return fs::path(home) / "Library/Application Support/VCSRecomp";
-#endif
         if (const char *xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg == '/') // absolute only (the XDG spec)
             return fs::path(xdg) / "VCSRecomp";
         if (const char *home = std::getenv("HOME"))
@@ -188,11 +164,7 @@ namespace
 
     void setEnv(const char *name, const std::string &value)
     {
-#if defined(_WIN32)
-        _putenv_s(name, value.c_str());
-#else
         setenv(name, value.c_str(), 1);
-#endif
     }
 
     // Display aspect limits: narrower than 4:3 would cut the original view (Hor+ only widens), wider than 32:9 is not
@@ -290,11 +262,7 @@ namespace
         fs::create_directories(dir, ec);
         const std::time_t t = std::time(nullptr);
         std::tm local{};
-#if defined(_WIN32)
-        localtime_s(&local, &t);
-#else
         localtime_r(&t, &local);
-#endif
         char stamp[32];
         std::strftime(stamp, sizeof(stamp), "vcs_%Y-%m-%d_%H-%M-%S", &local);
         fs::path path = dir / (std::string(stamp) + ".png");
@@ -332,11 +300,7 @@ namespace
     };
     // Vertical sync's default: On on macOS (the user's choice, 2026-11-13; DECISIONS.md), Off elsewhere. The presets
     // that set it keep to it. (An Enhanced preset was removed on 2026-11-14, the user's choice; DECISIONS.md.)
-#if defined(__APPLE__)
     constexpr int kVsyncDefault = 1;
-#else
-    constexpr int kVsyncDefault = 0;
-#endif
     // Balanced (until 2026-11-14 "Widescreen, light" at 1x; the user asked for the name and 2x).
     const Preset kBalanced[] = {{"display.aspect", 0}, {"display.hud", 2},    {"display.scale", 2},  {"display.msaa", 1},
                                 {"display.aniso", 4},  {"display.timing", 1}, {"display.fps", 60}, {"display.vsync", kVsyncDefault}};
@@ -606,7 +570,10 @@ namespace
         s.choices = {{"Off", 0}, {"On", 1}, {"Off, allow tearing (VRR)", 2}};
         s.defaultValue = kVsyncDefault;
         s.env = "VCS_VSYNC";
-        s.onChange = [](int v) { present::setPresentMode(v); };
+        s.onChange = [](int v) {
+            present::setPresentMode(v);
+            platform::setDisplayPaced(v == 1); // vertical sync on: host frames on the display's refresh (PERFORMANCE.md 34)
+        };
         settings::add(s);
 
         s = {};
@@ -693,9 +660,9 @@ namespace
         s.page = "Graphics";
         s.section = "Renderer";
         s.label = "Graphics API";
-        s.help = "The graphics API the game draws with. D3D11 is the reference on Windows; Vulkan is the one on Linux.";
+        s.help = "The graphics API the game draws with.";
         s.type = Type::Choice;
-        for (rhi::Backend b : {rhi::Backend::D3D11, rhi::Backend::Vulkan, rhi::Backend::Metal})
+        for (rhi::Backend b : {rhi::Backend::Metal})
             if (rhi::backendBuilt(b))
                 s.choices.push_back({rhi::backendName(b), static_cast<int>(b)});
         s.defaultValue = static_cast<int>(rhi::defaultBackend());

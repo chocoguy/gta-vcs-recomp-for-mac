@@ -32,7 +32,7 @@ namespace present
         std::unique_ptr<rhi::Texture> g_captureTarget;
         std::unique_ptr<rhi::Texture> g_lumaTarget; // frameLuma
         std::vector<uint8_t> g_captureRgba;
-        // Dear ImGui: the backend's own renderer (D3D11) or render::UiRenderer through the RHI (Vulkan)
+        // Dear ImGui through the RHI (render::UiRenderer)
         std::unique_ptr<render::UiRenderer> g_ui;
 
         void uiRender(ImDrawData *data)
@@ -54,7 +54,7 @@ namespace present
             if (env && *env)
             {
                 if (!rhi::backendFromName(env, b))
-                    std::fprintf(stderr, "[present] VCS_RHI=%s not understood (d3d11, vulkan, metal or null)\n", env);
+                    std::fprintf(stderr, "[present] VCS_RHI=%s not understood (metal or null)\n", env);
             }
             else if (g_backendSetting >= 0)
                 b = static_cast<rhi::Backend>(g_backendSetting);
@@ -97,22 +97,17 @@ namespace present
 
     int backend() { return static_cast<int>(g_device ? g_device->backend() : chooseBackend()); }
 
-    bool backendNeedsVulkanWindow() { return chooseBackend() == rhi::Backend::Vulkan; }
-
     bool init(int width, int height)
     {
         rhi::DeviceDesc desc;
         desc.backend = chooseBackend();
         desc.gpu = g_gpuSetting;
-        desc.nativeWindow = platform::nativeWindow();
-        desc.vulkan.instanceExtensions = platform::vulkanInstanceExtensions;
-        desc.vulkan.createSurface = platform::vulkanCreateSurface;
         desc.offscreen = platform::windowHidden();
         if (desc.backend == rhi::Backend::Metal && !desc.offscreen)
             desc.metalLayer = platform::metalLayer();
         desc.width = static_cast<uint32_t>(std::max(width, 1));
         desc.height = static_cast<uint32_t>(std::max(height, 1));
-        // the API's validation layer: D3D11 debug layer (Graphics Tools), Vulkan's Khronos layer
+        // Metal's validation layer (MTL_DEBUG_LAYER=1 does the same)
         const char *debug = std::getenv("PS2X_RHI_DEBUG");
         if (!debug || !*debug)
             debug = std::getenv("PS2X_D3D_DEBUG");
@@ -253,6 +248,10 @@ namespace present
     void present() { g_device->present(g_presentMode); }
 
     void setFrameInputTime(int64_t steadyNs) { g_device->setFrameInputTime(steadyNs); }
+
+    void setPresentTime(int64_t steadyNs) { g_device->setPresentTime(steadyNs); }
+
+    int64_t gpuFrameNs() { return g_device ? g_device->gpuFrameNs() : 0; }
 
     bool frameLuma(const Picture &picture, int srcWidth, int srcHeight, float &mean)
     {

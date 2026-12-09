@@ -146,11 +146,7 @@ inline std::string translatePs2Path(const char *ps2Path)
 
 static bool localtimeSafe(const std::time_t *t, std::tm *out)
 {
-#ifdef _WIN32
-    return localtime_s(out, t) == 0;
-#else
     return localtime_r(t, out) != nullptr;
-#endif
 }
 
 static void encodePs2Time(std::time_t t, uint8_t out[8])
@@ -182,11 +178,7 @@ static std::time_t fileTimeToTimeT(std::filesystem::file_time_type ft)
 
 static bool gmtimeSafe(const std::time_t *t, std::tm *out)
 {
-#ifdef _WIN32
-    return gmtime_s(out, t) == 0;
-#else
     return gmtime_r(t, out) != nullptr;
-#endif
 }
 
 static int getTimezoneOffsetMinutes()

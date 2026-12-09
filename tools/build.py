@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Build the game (configures CMake the first time).
 
-    python tools/build.py                       build vcs (build/vcs[.exe], with its DLLs and vcs.ini)
+    python3 tools/build.py                      build vcs (build/vcs, with its vcs.ini)
     python tools/build.py --recompile [ISO]     recompile from your disc first, then build - the whole pipeline
     python tools/build.py --recompile-if-needed [ISO]   the same, recompiling only when generated/ is not current
                                                 (generated/recompile_stamp.json; what the launcher runs)
-    python tools/build.py --launcher            build the launcher (VCSLauncher(.exe) in the repository root; no disc)
-    python tools/build.py --install-deps        Linux: install the missing packages (the desktop's password prompt)
+    python tools/build.py --launcher            build the launcher (VCSLauncher.app in the repository root; no disc)
+    python tools/build.py --install-deps        install Apple's Command Line Tools (macOS shows its own installer)
     python tools/build.py --progress json       also print `@vcs {...}` events for the launcher (toolchain.py)
     python tools/build.py --quick               no link-time optimisation: fast rebuilds while changing code
     python tools/build.py --iop-tests           build and run the IOP / SPU2 unit tests (build/iop_tests, no disc)
-    python tools/build.py --check-deps          Linux: list the missing packages and the command that installs them
+    python tools/build.py --check-deps          are Apple's Command Line Tools there? (exit 0 / 1)
     python tools/build.py --opt none|lto|pgo    optimisation of the game, kept until changed: lto (default; ThinLTO,
                                                 the game to play), none (= --quick), pgo (ThinLTO + profile-guided:
                                                 trains first when build/pgo/vcs.profdata is missing or with --train;
@@ -32,14 +32,9 @@ from older code still works: the functions that changed are optimised as without
 ISO defaults to VCS_ISO, iso=... in build/vcs.ini or vcs.ini, or a '*Vice City Stories*.iso' in the repository root.
 A successful game build writes build/build_info.json (source version, optimisation, disc) - the launcher compares it
 with the source to know whether the game needs building.
-Windows: builds with llvm-mingw (clang, lld, libc++ and the Windows headers), downloaded once into build/build-tools -
-nothing to install. VCS_TOOLCHAIN=msvc builds with Visual Studio 2022+ instead ("Desktop development with C++" and "C++
-Clang tools for Windows"; its environment is set up automatically).
-CMake 3.21+ and Ninja 1.10+: the first that runs on PATH or wherever installers put them (Visual Studio's, Kitware's,
-winget, scoop, Chocolatey, pip, CLion...), else downloaded once into build/build-tools (toolchain.build_tools);
-VCS_CMAKE / VCS_NINJA=<path> choose them.
-Linux: clang 19+ with lld and the development packages SDL3 needs (docs/LINUX.md); --check-deps
-lists what is missing. The first configure checks them too.
+Apple Silicon only (docs/MACOS.md): Apple's clang and linker from the Command Line Tools - nothing else to install.
+CMake 3.21+ and Ninja 1.10+: the first that runs on PATH, Homebrew's or CMake.app's, else downloaded once into
+build/build-tools (toolchain.build_tools); VCS_CMAKE / VCS_NINJA=<path> choose them.
 """
 import argparse
 import filecmp
@@ -65,12 +60,12 @@ def main():
     ap.add_argument("--opt", choices=("none", "lto", "pgo"), help="optimisation of the game (kept until changed)")
     ap.add_argument("--quick", action="store_true", help="same as --opt none: fast rebuilds, slower game")
     ap.add_argument("--train", action="store_true", help="with --opt pgo: train a new profile first")
-    ap.add_argument("--check-deps", action="store_true", help="Linux: check the build dependencies and stop")
+    ap.add_argument("--check-deps", action="store_true", help="check for Apple's Command Line Tools and stop")
     ap.add_argument("--install-deps", action="store_true",
-                    help="Linux: install the missing packages (pkexec: the desktop's password prompt) and stop")
+                    help="install Apple's Command Line Tools (macOS' own installer) and stop")
     ap.add_argument("--recompile-if-needed", nargs="?", const="", metavar="ISO",
                     help="recompile first only when the generated code is not current")
-    ap.add_argument("--launcher", action="store_true", help="build the launcher (VCSLauncher.exe) instead of the game")
+    ap.add_argument("--launcher", action="store_true", help="build the launcher (VCSLauncher.app) instead of the game")
     ap.add_argument("--progress", choices=("text", "json"), default="text", help="json: events for the launcher too")
     a = ap.parse_args()
     if a.progress == "json":
@@ -84,24 +79,26 @@ def main():
 
     env = tc.build_env()
     if a.check_deps:
-        if tc.IS_WINDOWS:
-            sys.exit(0)
-        game = tc.check_linux_deps(env)
-        launcher = tc.check_linux_deps(env, tc.LAUNCHER_LINUX_DEPS)
-        sys.exit(0 if game and launcher else 1)
+        missing = tc.macos_missing()
+        for label, command in missing:
+            print("[deps] missing: %s - %s" % (label, command))
+        if not missing:
+            print("[deps] the Command Line Tools are there (%s)" % tc.macos_developer_dir())
+        sys.exit(1 if missing else 0)
     if a.install_deps:
-        sys.exit(install_deps(env))
+        sys.exit(install_clt())
     tc.fix_future_files()  # else Ninja re-runs CMake until it gives up (a release zip from another time zone)
     import shaders
     changed = shaders.stale()
-    if changed:  # a shader edited: its committed SPIR-V / MSL made again (the compilers are built the first time)
-        print("[build] shaders changed (%s): compiling their SPIR-V / MSL - commit the compiled/ folders"
+    if changed:  # a shader edited: its committed MSL made again (the compilers are built the first time)
+        print("[build] shaders changed (%s): compiling their MSL - commit the compiled/ folders"
               % ", ".join(changed))
         shaders.build(changed)
-    if a.launcher:  # its own packages, checked in build_launcher - not the game's (CI builds it on a bare system)
+    if a.launcher:
         sys.exit(0 if build_launcher(env, a.verbose) else 1)
-    if not tc.IS_WINDOWS and not os.path.isfile(os.path.join(tc.BUILD_DIR, "build.ninja")) and not tc.check_linux_deps(env):
-        tc.fail("missing build dependencies (above)")
+    if tc.macos_missing():
+        tc.fail("%s not installed: run %s (or python3 tools/build.py --install-deps)" % (
+            tc.macos_missing()[0][0], " ".join(tc.CLT_INSTALL)), "no_clt")
     if a.iop_tests:
         sys.exit(iop_tests(env))
     import recompile
@@ -152,7 +149,7 @@ def write_build_info(iso):
     import recompile
     stamp = recompile.read_stamp() or {}
     info = {"source": tc.source_version(), "generated_inputs": stamp.get("inputs", ""), "opt": built_opt(),
-            "cpu": tc.cached_value(tc.BUILD_DIR, "PS2X_CPU") or "AVX2", "iso": iso or "", "time": int(time.time())}
+            "cpu": tc.cached_value(tc.BUILD_DIR, "PS2X_CPU") or "ARM64", "iso": iso or "", "time": int(time.time())}
     with open(BUILD_INFO, "w", encoding="utf-8") as f:
         json.dump(info, f, indent=1)
 
@@ -164,66 +161,20 @@ def build_launcher(env, verbose):
     """launcher/ is a CMake project of its own (no generated code, no disc): build/launcher, the exe in the
     repository root."""
     tc.stage("launcher", "Building the launcher")
-    if not tc.IS_WINDOWS and not tc.check_linux_deps(env, tc.LAUNCHER_LINUX_DEPS):
-        tc.fail("missing packages for the launcher (above)", "missing_packages")
     if tc.drop_foreign_cache(LAUNCHER_BUILD, os.path.join(tc.ROOT, "launcher")) or tc.stale_tools(LAUNCHER_BUILD) or \
-            tc.drop_other_compiler(LAUNCHER_BUILD, env) is not None or tc.python_changed(LAUNCHER_BUILD) or \
-            not os.path.isfile(os.path.join(LAUNCHER_BUILD, "build.ninja")):
+            tc.python_changed(LAUNCHER_BUILD) or not os.path.isfile(os.path.join(LAUNCHER_BUILD, "build.ninja")):
         cmd = ["cmake", "-S", os.path.join(tc.ROOT, "launcher"), "-B", LAUNCHER_BUILD, "-G", "Ninja",
-               "-DCMAKE_BUILD_TYPE=Release"] + tc.launcher_compiler_defines(env) + tc.deps_defines() + \
-              tc.python_defines()
-        if os.environ.get("VCS_WAYLAND_PROTOCOLS_DIR"):  # a release built on an older distribution (CI)
-            cmd.append("-DVCS_WAYLAND_PROTOCOLS_DIR=" + os.environ["VCS_WAYLAND_PROTOCOLS_DIR"])
+               "-DCMAKE_BUILD_TYPE=Release"] + tc.compiler_defines(env) + tc.deps_defines() + tc.python_defines()
         log = os.path.join(tc.BUILD, "configure_launcher.log")
         if tc.run_with_progress(cmd, log, "[build] configure launcher", env=env) != 0:
             print(tc.tail(log, 30))
             tc.fail("CMake configure of the launcher failed (build/configure_launcher.log)", tc.configure_failure(log), log)
     if not tc.cmake_build(env, "VCSLauncher", "build_launcher.log", verbose, build_dir=LAUNCHER_BUILD):
         return False
-    exe = "VCSLauncher.app" if tc.IS_MACOS else tc.exe("VCSLauncher")
+    exe = "VCSLauncher.app"
     print("[build] ok: " + exe)
     tc.event(result="ok", exe=exe)
     return True
-
-
-def install_deps(env):
-    """Linux: the packages the game's build (and the launcher's) lacks, installed through pkexec - the desktop's own
-    password prompt, so the launcher can do it without a terminal. Without a polkit agent (or pkexec) it fails with
-    no_polkit and the command to run in a terminal; a refused prompt is elevation_denied."""
-    if tc.IS_WINDOWS:
-        tc.fail("--install-deps is for Linux (Windows: tools/setup_vs.py install)", "unsupported")
-    if tc.IS_MACOS:
-        return install_clt()
-    tc.stage("packages", "Installing the packages the build needs")
-    missing = tc.linux_missing(env, quiet=True) + tc.linux_missing(env, tc.LAUNCHER_LINUX_DEPS)
-    if not missing:
-        print("[deps] nothing to install: every build dependency is there")
-        tc.event(result="ok", installed=[])
-        return 0
-    packages = [p for _, p in missing]
-    for label, pkgs in missing:
-        print("[deps] missing: %s (%s)" % (label, pkgs))
-    terminal = " ".join(tc.linux_packages_command(missing))
-    if not shutil.which("pkexec"):
-        tc.fail("pkexec isn't installed: run this in a terminal, then check again:\n    " + terminal, "no_polkit")
-    cmd = tc.linux_packages_command(missing, elevate="pkexec")
-    if "--llvm-repo" in cmd:
-        print("[deps] this release's clang is too old for the game: LLVM's repository (apt.llvm.org) is added first")
-    print("[deps] " + " ".join(cmd))
-    code = subprocess.call(cmd)
-    if code == 126:  # the prompt was dismissed
-        tc.fail("the password prompt was cancelled; nothing was installed", "elevation_denied")
-    if code == 127:  # no authentication agent, or not authorised
-        tc.fail("no password prompt could be shown (no polkit agent): run this in a terminal, then check again:\n    " +
-                terminal, "no_polkit")
-    if code != 0:
-        tc.fail("the package manager stopped with exit code %d (above)" % code, "install_failed")
-    still = tc.linux_missing(env, quiet=True) + tc.linux_missing(env, tc.LAUNCHER_LINUX_DEPS)
-    if still:
-        tc.fail("still missing after the install: " + ", ".join(label for label, _ in still), "install_failed")
-    print("[deps] installed: " + " ".join(packages))
-    tc.event(result="ok", installed=packages)
-    return 0
 
 
 def install_clt():
@@ -269,7 +220,7 @@ def move_from_old_place():
     if os.path.isfile(old_ini) and not os.path.isfile(new_ini):
         shutil.copy2(old_ini, new_ini)
         print("[build] settings moved: " + tc.show(old_ini) + " -> " + tc.show(new_ini))
-    for name in ("vcs.exe", "vcs.pdb", "vcs", "vcs.ini"):
+    for name in ("vcs", "vcs.ini"):
         path = os.path.join(tc.OLD_GAME_DIR, name)
         # the old vcs.ini only once build/'s is the same file (a different one stays for the player to look at)
         if os.path.isfile(path) and (name != "vcs.ini" or (os.path.isfile(new_ini) and filecmp.cmp(path, new_ini, shallow=False))):
@@ -372,8 +323,7 @@ def tool(name):
 def iop_tests(env):
     """ps2xIOP on its own with PS2X_IOP_BUILD_TESTS=ON in build/iop_tests; runs the SPU2 checks."""
     out = os.path.join(tc.BUILD, "iop_tests")
-    if not os.path.isfile(os.path.join(out, "build.ninja")) or tc.stale_tools(out) or \
-            tc.drop_other_compiler(out, env) is not None:
+    if not os.path.isfile(os.path.join(out, "build.ninja")) or tc.stale_tools(out):
         subprocess.check_call(tc.resolve(["cmake", "-S", os.path.join(tc.ROOT, "third_party", "PS2Recomp", "ps2xIOP"),
                                           "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
                                           "-DPS2X_IOP_BUILD_TESTS=ON", "-DPS2X_CPU=" + tc.check_cpu()] +

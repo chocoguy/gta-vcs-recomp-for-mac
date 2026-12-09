@@ -6,20 +6,7 @@
 #include <iterator>
 #include "runtime/ps2_host_std.h"
 
-#if defined(_WIN32) // [gta-recomp] file creation times (card directory order)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#elif defined(__linux__)
-#include <fcntl.h>    // AT_FDCWD
-#include <sys/stat.h> // statx: the birth time
-#elif defined(__APPLE__)
 #include <sys/stat.h> // st_birthtimespec (APFS keeps a creation time)
-#endif
 
 namespace ps2_stubs
 {
@@ -329,7 +316,6 @@ namespace ps2_stubs
             for (const std::string &part : splitMcPathComponents(guestPath))
             {
                 const std::string host = encodeMcName(part);
-#if !defined(_WIN32)
                 // a name stored as it was before the encoding (Linux takes ':' and '?'): still found
                 std::error_code ec;
                 if (host != part && !std::filesystem::exists(resolved / host, ec) &&
@@ -338,7 +324,6 @@ namespace ps2_stubs
                     resolved /= part;
                     continue;
                 }
-#endif
                 resolved /= host;
             }
             return resolved.lexically_normal();
@@ -385,155 +370,20 @@ namespace ps2_stubs
         // the last write. Only an order between new entries: .ps2x-order holds the card's order once known.
         uint64_t mcCreationTime(const std::filesystem::directory_entry &entry)
         {
-#if defined(_WIN32)
-            WIN32_FILE_ATTRIBUTE_DATA data{};
-            if (GetFileAttributesExW(entry.path().c_str(), GetFileExInfoStandard, &data))
-            {
-                return (static_cast<uint64_t>(data.ftCreationTime.dwHighDateTime) << 32) | data.ftCreationTime.dwLowDateTime;
-            }
-#elif defined(__linux__)
-            struct statx st{};
-            if (statx(AT_FDCWD, entry.path().c_str(), 0, STATX_BTIME | STATX_MTIME, &st) == 0)
-            {
-                const statx_timestamp &t = (st.stx_mask & STATX_BTIME) ? st.stx_btime : st.stx_mtime;
-                return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + t.tv_nsec;
-            }
-#elif defined(__APPLE__)
             struct stat st{};
             if (stat(entry.path().c_str(), &st) == 0)
             {
                 const timespec &t = st.st_birthtimespec.tv_sec > 0 ? st.st_birthtimespec : st.st_mtimespec;
                 return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + t.tv_nsec;
             }
-#endif
             std::error_code ec;
             return static_cast<uint64_t>(entry.last_write_time(ec).time_since_epoch().count());
         }
 
-#if defined(_WIN32)
-        // [gta-recomp] Saves lost to an NTFS stream before the names were encoded (encodeMcName): an empty file whose
-        // named stream holds the data ("1 Kill Phil" with " Part 2") becomes the file it should have been
-        // ("1 Kill Phil%3A Part 2"), taking the empty file's place in the card order.
-        void recoverMcStreams(const std::filesystem::path &dir)
-        {
-            std::error_code ec;
-            std::vector<std::filesystem::path> empty;
-            for (const auto &entry : std::filesystem::directory_iterator(dir, ec))
-            {
-                std::error_code entryEc;
-                if (entry.is_regular_file(entryEc) && entry.file_size(entryEc) == 0u && !entryEc)
-                {
-                    empty.push_back(entry.path());
-                }
-            }
-            for (const std::filesystem::path &file : empty)
-            {
-                try
-                {
-                    std::vector<std::pair<std::wstring, uint64_t>> streams; // name, size
-                    WIN32_FIND_STREAM_DATA data{};
-                    HANDLE find = FindFirstStreamW(file.c_str(), FindStreamInfoStandard, &data, 0);
-                    if (find == INVALID_HANDLE_VALUE)
-                    {
-                        continue;
-                    }
-                    do
-                    {
-                        // ":name:$DATA"; the file's own data is "::$DATA". Small streams are Windows' own (a download's
-                        // Zone.Identifier); the game's smallest file is icon.sys, 964 bytes
-                        const std::wstring s = data.cStreamName;
-                        if (data.StreamSize.QuadPart >= 900 && s.size() > 7u && s.compare(s.size() - 6u, 6u, L":$DATA") == 0)
-                        {
-                            streams.emplace_back(s.substr(1u, s.size() - 7u), static_cast<uint64_t>(data.StreamSize.QuadPart));
-                        }
-                    } while (FindNextStreamW(find, &data));
-                    FindClose(find);
-
-                    std::string recovered;
-                    size_t moved = 0;
-                    // A save slot ("<1-8> <mission>", game-internals.md 10c) already holding a save - the player saved
-                    // again after the loss, maybe a new game - shows only the newer of the two: the recovered one goes
-                    // to the first free slot instead (the game takes the slot from the name alone; 10f)
-                    auto slotTaken = [&](char digit)
-                    {
-                        std::error_code listEc;
-                        for (const auto &entry : std::filesystem::directory_iterator(dir, listEc))
-                        {
-                            std::error_code entryEc;
-                            const std::string name = decodeMcName(entry.path().filename().string());
-                            if (name.size() > 2u && name[0] == digit && name[1] == ' ' &&
-                                entry.is_regular_file(entryEc) && entry.file_size(entryEc) > 0u && !entryEc)
-                            {
-                                return true;
-                            }
-                        }
-                        return false;
-                    };
-                    for (const auto &[stream, size] : streams)
-                    {
-                        const std::filesystem::path source(file.native() + L":" + stream);
-                        std::string guest =
-                            decodeMcName(file.filename().string()) + ":" + std::filesystem::path(stream).string();
-                        if (guest.size() > 2u && guest[0] >= '1' && guest[0] <= '8' && guest[1] == ' ' && slotTaken(guest[0]))
-                        {
-                            for (char digit = '1'; digit <= '8'; ++digit)
-                            {
-                                if (!slotTaken(digit))
-                                {
-                                    std::fprintf(stderr, "[MC] slot %c holds a newer save: the recovered one goes to slot %c\n",
-                                                 guest[0], digit);
-                                    guest[0] = digit;
-                                    break;
-                                }
-                            }
-                        }
-                        const std::filesystem::path target = dir / encodeMcName(guest);
-                        if (std::filesystem::exists(target, ec))
-                        {
-                            continue;
-                        }
-                        {
-                            std::ifstream in(source, std::ios::binary);
-                            std::ofstream out(target, std::ios::binary);
-                            out << in.rdbuf();
-                        }
-                        if (std::filesystem::file_size(target, ec) != size || ec)
-                        {
-                            std::filesystem::remove(target, ec);
-                            continue;
-                        }
-                        std::filesystem::last_write_time(target, std::filesystem::last_write_time(file, ec), ec);
-                        DeleteFileW(source.c_str());
-                        recovered = target.filename().string();
-                        ++moved;
-                        std::fprintf(stderr, "[MC] recovered the save '%s' from an NTFS stream of '%s'\n", guest.c_str(),
-                                     file.filename().string().c_str());
-                    }
-                    if (!recovered.empty() && moved == streams.size() && std::filesystem::remove(file, ec))
-                    {
-                        std::vector<std::string> order = readMcOrder(dir);
-                        auto it = std::find(order.begin(), order.end(), file.filename().string());
-                        if (it != order.end())
-                        {
-                            *it = recovered;
-                            writeMcOrder(dir, order);
-                        }
-                    }
-                }
-                catch (const std::exception &e)
-                {
-                    std::fprintf(stderr, "[MC] stream recovery of a file failed: %s\n", e.what());
-                }
-            }
-        }
-#endif
 
         // A card folder's entries (without "." / "..") in card order; records entries it did not know yet.
         std::vector<std::filesystem::directory_entry> listMcDirOrdered(const std::filesystem::path &dir)
         {
-#if defined(_WIN32)
-            recoverMcStreams(dir); // [gta-recomp]
-#endif
             std::vector<std::filesystem::directory_entry> onDisk;
             std::error_code ec;
             for (const auto &entry : std::filesystem::directory_iterator(
@@ -658,11 +508,7 @@ namespace ps2_stubs
 
         bool localtimeSafeMc(const std::time_t *value, std::tm *out)
         {
-#ifdef _WIN32
-            return localtime_s(out, value) == 0;
-#else
             return localtime_r(value, out) != nullptr;
-#endif
         }
 
         std::time_t fileTimeToTimeTMc(std::filesystem::file_time_type value)
@@ -916,26 +762,6 @@ namespace ps2_stubs
         // Creation and modification times in seconds since 1970 (backup.py's manifest).
         std::pair<double, double> mcEpochTimes(const std::filesystem::path &path)
         {
-#if defined(_WIN32)
-            WIN32_FILE_ATTRIBUTE_DATA data{};
-            if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data))
-            {
-                auto seconds = [](const FILETIME &ft)
-                {
-                    const uint64_t v = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-                    return (static_cast<double>(v) - 116444736000000000.0) / 1e7;
-                };
-                return {seconds(data.ftCreationTime), seconds(data.ftLastWriteTime)};
-            }
-#elif defined(__linux__)
-            struct statx st{};
-            if (statx(AT_FDCWD, path.c_str(), 0, STATX_BTIME | STATX_MTIME, &st) == 0)
-            {
-                const double m = static_cast<double>(st.stx_mtime.tv_sec) + st.stx_mtime.tv_nsec / 1e9;
-                const double b = (st.stx_mask & STATX_BTIME) ? static_cast<double>(st.stx_btime.tv_sec) + st.stx_btime.tv_nsec / 1e9 : m;
-                return {b, m};
-            }
-#elif defined(__APPLE__)
             struct stat st{};
             if (stat(path.c_str(), &st) == 0)
             {
@@ -945,7 +771,6 @@ namespace ps2_stubs
                                      : m;
                 return {b, m};
             }
-#endif
             std::error_code ec;
             const double m = static_cast<double>(fileTimeToTimeTMc(std::filesystem::last_write_time(path, ec)));
             return {m, m};

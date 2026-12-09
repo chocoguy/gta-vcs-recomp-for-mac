@@ -9,6 +9,7 @@ SLES_*
 SCUS_*
 /gamefiles/
 /disc/
+/iso
 
 # --- Generated from the user's own ELF: contains translated game code ---
 generated/

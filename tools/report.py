@@ -5,7 +5,7 @@
 
 What goes in: the build logs (configure, build, recompiler), the newest four build/run/*.log (the game's output, crash reports included:
 the crash handler writes to it), build/build_info.json, generated/recompile_stamp.json, build/vcs.ini and
-launcher.ini (settings), tools/doctor.py --json, Windows / CPU / GPU names. What never goes in: the disc, the
+launcher.ini (settings), tools/doctor.py --json, macOS / CPU / GPU names. What never goes in: the disc, the
 executable or anything extracted or generated from it (generated/*.cpp), the memory card. Logs keep their last 2 MB.
 """
 import argparse
@@ -38,23 +38,16 @@ def tail_bytes(path):
 def system_info():
     info = {"platform": platform.platform(), "machine": platform.machine(), "python": sys.version.split()[0],
             "processor": platform.processor(), "cpus": os.cpu_count()}
-    if tc.IS_WINDOWS:
-        ps = ("Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | ConvertTo-Json -Compress; "
-              "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name")
-        try:
-            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
-                                 timeout=60).stdout.strip().splitlines()
-            if out:
-                info["gpus"] = json.loads(out[0])
-                info["cpu"] = out[-1] if len(out) > 1 else ""
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
-    else:
-        try:
-            info["gpus"] = subprocess.run(["sh", "-c", "lspci | grep -i -E 'vga|3d|display'"], capture_output=True,
-                                          text=True, timeout=30).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            pass
+    try:
+        info["cpu"] = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True,
+                                     timeout=10).stdout.strip()
+        info["macos"] = platform.mac_ver()[0]
+        shown = subprocess.run(["system_profiler", "SPDisplaysDataType"], capture_output=True, text=True,
+                               timeout=60).stdout
+        info["gpus"] = "\n".join(line.strip() for line in shown.splitlines()
+                                 if line.strip().startswith(("Chipset Model", "Metal Support", "Resolution", "UI Looks like")))
+    except (OSError, subprocess.SubprocessError):
+        pass
     return info
 
 

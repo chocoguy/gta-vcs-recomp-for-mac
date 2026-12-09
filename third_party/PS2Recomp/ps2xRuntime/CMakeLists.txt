@@ -14,7 +14,6 @@ option(PS2X_ENABLE_RUNTIME_LOGS "Enable PS2 runtime logs" ON)
 option(PS2X_ENABLE_AGRESSIVE_LOGS "Enable very verbose/agressive PS2 runtime logs" ON)
 option(PS2X_ENABLE_IOP_RPC_TRACE "Log unhandled IOP/SIF RPC trace suggestions" ON)
 option(PS2X_STRICT_RETURN_DIAGNOSTICS "Route generated JR $ra returns through runtime branch diagnostics" OFF)
-option(PS2X_SHOW_WINDOWS_CONSOLE "Show a console window for ps2EntryRunner on Windows release builds" ON)
 option(PS2X_ENABLE_DEBUG_UI "Build the desktop runtime debug UI" ON)
 
 if(PS2X_ENABLE_SCCACHE)
@@ -34,52 +33,14 @@ endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ReleaseMode.cmake")
 
-set(PS2X_IS_VITA OFF)
+# [gta-recomp] Apple Silicon only (DECISIONS.md 2026-12-08): the Vita and Android builds of upstream PS2Recomp went.
+include(FetchContent)
+set(FETCHCONTENT_QUIET FALSE)
 
-if((CMAKE_C_COMPILER MATCHES "arm-vita-eabi") OR
-    (CMAKE_CXX_COMPILER MATCHES "arm-vita-eabi"))
-    set(PS2X_IS_VITA ON)
-endif()
-
-set(PS2X_IS_ANDROID OFF)
-
-if(ANDROID)
-    set(PS2X_IS_ANDROID ON)
-endif()
-
-option(PS2X_VITA_CREATE_PACKAGE "Create Vita eboot/vpk targets" ON)
-set(PS2X_VITA_APP_NAME "PS2 Retro X" CACHE STRING "Display name for the Vita bubble")
-set(PS2X_VITA_TITLEID "RANJ00001" CACHE STRING "9-character Vita title id")
-set(PS2X_VITA_VERSION "01.00" CACHE STRING "Vita app version")
-set(PS2X_DEFAULT_BOOT_ELF "" CACHE STRING "Guest ELF path passed directly to main() when argv is unavailable")
-
-if(PS2X_IS_VITA)
-    if(NOT DEFINED ENV{VITASDK})
-        message(FATAL_ERROR "VITASDK is not defined. Configure inside the VitaSDK environment or pass the Vita toolchain file.")
-    endif()
-
-    set(PS2X_VITASDK "$ENV{VITASDK}")
-
-    if(NOT EXISTS "${PS2X_VITASDK}/share/vita.cmake")
-        message(FATAL_ERROR "Could not find vita.cmake under ${PS2X_VITASDK}/share.")
-    endif()
-
-    include("${PS2X_VITASDK}/share/vita.cmake" REQUIRED)
-else()
-    include(FetchContent)
-    set(FETCHCONTENT_QUIET FALSE)
-    set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
-
-    if(PS2X_IS_ANDROID)
-        set(PLATFORM "Android" CACHE STRING "" FORCE)
-    endif()
-
-    # [gta-recomp] No raylib: the host platform layer (window, input, audio, Dear ImGui) comes from the parent
-    # project as PS2X_HOST_PLATFORM_TARGET (gta-recomp: src/platform, SDL3). Dear ImGui is its `imgui` target.
-    if(PS2X_ENABLE_DEBUG_UI AND NOT PS2X_IS_ANDROID AND NOT TARGET imgui)
-        message(FATAL_ERROR "PS2X_ENABLE_DEBUG_UI needs an `imgui` target from the host platform layer")
-    endif()
+# [gta-recomp] No raylib: the host platform layer (window, input, audio, Dear ImGui) comes from the parent project as
+# PS2X_HOST_PLATFORM_TARGET (gta-recomp: src/platform). Dear ImGui is its `imgui` target.
+if(PS2X_ENABLE_DEBUG_UI AND NOT TARGET imgui)
+    message(FATAL_ERROR "PS2X_ENABLE_DEBUG_UI needs an `imgui` target from the host platform layer")
 endif()
 
 add_library(ps2_host_backend INTERFACE)
@@ -92,245 +53,13 @@ if(PS2X_DEFAULT_BOOT_ELF)
     string(REPLACE "\"" "\\\"" PS2X_DEFAULT_BOOT_ELF_DEFINE "${PS2X_DEFAULT_BOOT_ELF_DEFINE}")
 endif()
 
-if(PS2X_IS_VITA)
-    set(PS2X_VITA_PREFIX "${PS2X_VITASDK}/arm-vita-eabi")
-    set(PS2X_VITA_EXTRA_INCLUDE_DIRS "" CACHE STRING "Extra include directories for Vita host dependencies")
-    set(PS2X_VITA_LIBRARY_DIR "${PS2X_VITA_PREFIX}/lib")
-    set(PS2X_VITA_REQUIRED_LIBRARY_NAMES
-        raylib
-        SDL2
-        OpenSLES
-        taihen_stub
-        SceAppMgr_stub
-        SceCtrl_stub
-        SceGxm_stub
-        SceCommonDialog_stub
-        SceLibKernel_stub
-        SceAudio_stub
-        SceTouch_stub
-        SceHid_stub
-        SceMotion_stub
-        SceSysmodule_stub
-        SceIofilemgr_stub
-        SceNetCtl_stub
-        SceNet_stub
-        SceDisplay_stub
-        SceAppUtil_stub
-        SceAudioIn_stub
-        ScePower_stub
-        SceProcessmgr_stub
-        SceIme_stub
-        libIMGEGL_stub_weak
-        libgpu_es4_ext_stub_weak
-        libGLESv2_stub_weak
-        libGL_stub_weak
-        libGLESv1_CM_stub_weak
-    )
-
-    set(PS2X_VITA_INCLUDE_DIRS
-        "${PS2X_VITA_PREFIX}/include"
-    )
-
-    foreach(PS2X_VITA_OPTIONAL_INCLUDE_DIR IN ITEMS
-        "${PS2X_VITA_PREFIX}/include/raylib"
-        "${PS2X_VITA_PREFIX}/include/SDL2")
-        if(EXISTS "${PS2X_VITA_OPTIONAL_INCLUDE_DIR}")
-            list(APPEND PS2X_VITA_INCLUDE_DIRS "${PS2X_VITA_OPTIONAL_INCLUDE_DIR}")
-        endif()
-    endforeach()
-
-    if(PS2X_VITA_EXTRA_INCLUDE_DIRS)
-        list(APPEND PS2X_VITA_INCLUDE_DIRS ${PS2X_VITA_EXTRA_INCLUDE_DIRS})
-    endif()
-
-    if(NOT EXISTS "${PS2X_VITA_PREFIX}/include/SDL2/SDL.h")
-        message(FATAL_ERROR
-            "Missing SDL2 headers under ${PS2X_VITA_PREFIX}/include/SDL2. "
-            "Quenom/raylib-5.5-vita requires SDL2 with PVR support installed into VitaSDK.")
-    endif()
-
-    if(NOT EXISTS "${PS2X_VITA_LIBRARY_DIR}")
-        message(FATAL_ERROR "Missing Vita library directory: ${PS2X_VITA_LIBRARY_DIR}")
-    endif()
-
-    function(ps2x_find_vita_library out_var library_name)
-        string(MAKE_C_IDENTIFIER "${library_name}" library_id)
-        set(cache_var "PS2X_VITA_LIB_${library_id}")
-
-        find_library(${cache_var}
-            NAMES "${library_name}" "${library_name}.a" "lib${library_name}.a"
-            PATHS "${PS2X_VITA_LIBRARY_DIR}"
-            NO_DEFAULT_PATH
-        )
-
-        if(NOT ${cache_var})
-            message(FATAL_ERROR
-                "Could not find Vita library '${library_name}' under ${PS2X_VITA_LIBRARY_DIR}. "
-                "Install Quenom/raylib-5.5-vita and its SDL2/PVR dependencies into VitaSDK first.")
-        endif()
-
-        set(${out_var} "${${cache_var}}" PARENT_SCOPE)
-    endfunction()
-
-    set(PS2X_VITA_RESOLVED_LIBRARIES "")
-
-    foreach(PS2X_VITA_LIBRARY_NAME IN LISTS PS2X_VITA_REQUIRED_LIBRARY_NAMES)
-        ps2x_find_vita_library(PS2X_VITA_LIBRARY_PATH "${PS2X_VITA_LIBRARY_NAME}")
-        list(APPEND PS2X_VITA_RESOLVED_LIBRARIES "${PS2X_VITA_LIBRARY_PATH}")
-    endforeach()
-
-    target_compile_definitions(ps2_host_backend INTERFACE PLATFORM_VITA)
-    target_include_directories(ps2_host_backend INTERFACE ${PS2X_VITA_INCLUDE_DIRS})
-    target_link_libraries(ps2_host_backend INTERFACE
-        ${PS2X_VITA_RESOLVED_LIBRARIES}
-        m
-        c
-        pthread
-    )
-else()
-    if(NOT PS2X_HOST_PLATFORM_TARGET)
-        message(FATAL_ERROR "Set PS2X_HOST_PLATFORM_TARGET to the host platform library (window, input, audio)")
-    endif()
-    target_link_libraries(ps2_host_backend INTERFACE ${PS2X_HOST_PLATFORM_TARGET})
-
-    if(PS2X_IS_ANDROID)
-        target_link_libraries(ps2_host_backend INTERFACE log android)
-    endif()
+if(NOT PS2X_HOST_PLATFORM_TARGET)
+    message(FATAL_ERROR "Set PS2X_HOST_PLATFORM_TARGET to the host platform library (window, input, audio)")
 endif()
+target_link_libraries(ps2_host_backend INTERFACE ${PS2X_HOST_PLATFORM_TARGET})
 
-if(PS2X_IS_ANDROID)
-    set(PS2X_ENABLE_FFMPEG_DEFAULT OFF)
-else()
-    set(PS2X_ENABLE_FFMPEG_DEFAULT ON)
-endif()
-
-option(PS2X_ENABLE_FFMPEG "Enable FFmpeg-backed MPEG video decoding" ${PS2X_ENABLE_FFMPEG_DEFAULT})
-
-if(NOT PS2X_ENABLE_FFMPEG)
-    message(STATUS "FFmpeg disabled; MPEG video decode falls back to stub frames")
-    add_library(ffmpeg INTERFACE)
-elseif(WIN32)
-    include(ExternalProject)
-
-    set(FFMPEG_PREBUILT_TAG "n7.1-241205")
-    set(FFMPEG_PREBUILT_URL
-        "https://github.com/System233/ffmpeg-msvc-prebuilt/releases/download/${FFMPEG_PREBUILT_TAG}/ffmpeg-${FFMPEG_PREBUILT_TAG}-lgpl-amd64-shared.zip")
-
-    set(FFMPEG_PREFIX_DIR "${CMAKE_BINARY_DIR}/ThirdParty/ffmpeg-prefix")
-    set(FFMPEG_SOURCE_DIR "${FFMPEG_PREFIX_DIR}/src/ffmpeg_external")
-    set(FFMPEG_INCLUDE_DIR "${FFMPEG_SOURCE_DIR}/include")
-    set(FFMPEG_LIB_DIR "${FFMPEG_SOURCE_DIR}/bin")
-    set(FFMPEG_BIN_DIR "${FFMPEG_SOURCE_DIR}/bin")
-
-    ExternalProject_Add(ffmpeg_external
-        URL "${FFMPEG_PREBUILT_URL}"
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        PREFIX "${FFMPEG_PREFIX_DIR}"
-        CONFIGURE_COMMAND ""
-        BUILD_COMMAND ""
-        INSTALL_COMMAND ""
-        BUILD_BYPRODUCTS
-        "${FFMPEG_LIB_DIR}/avcodec.lib"
-        "${FFMPEG_LIB_DIR}/avformat.lib"
-        "${FFMPEG_LIB_DIR}/avutil.lib"
-        "${FFMPEG_LIB_DIR}/swresample.lib"
-        "${FFMPEG_LIB_DIR}/swscale.lib"
-    )
-
-    # Link against the import libraries shipped with the Windows DLLs.
-    add_library(ffmpeg_avcodec STATIC IMPORTED GLOBAL)
-    set_target_properties(ffmpeg_avcodec PROPERTIES
-        IMPORTED_LOCATION "${FFMPEG_LIB_DIR}/avcodec.lib"
-        INTERFACE_INCLUDE_DIRECTORIES "${FFMPEG_INCLUDE_DIR}"
-    )
-    add_dependencies(ffmpeg_avcodec ffmpeg_external)
-
-    add_library(ffmpeg_avformat STATIC IMPORTED GLOBAL)
-    set_target_properties(ffmpeg_avformat PROPERTIES
-        IMPORTED_LOCATION "${FFMPEG_LIB_DIR}/avformat.lib"
-        INTERFACE_INCLUDE_DIRECTORIES "${FFMPEG_INCLUDE_DIR}"
-    )
-    add_dependencies(ffmpeg_avformat ffmpeg_external)
-
-    add_library(ffmpeg_avutil STATIC IMPORTED GLOBAL)
-    set_target_properties(ffmpeg_avutil PROPERTIES
-        IMPORTED_LOCATION "${FFMPEG_LIB_DIR}/avutil.lib"
-        INTERFACE_INCLUDE_DIRECTORIES "${FFMPEG_INCLUDE_DIR}"
-    )
-    add_dependencies(ffmpeg_avutil ffmpeg_external)
-
-    add_library(ffmpeg_swresample STATIC IMPORTED GLOBAL)
-    set_target_properties(ffmpeg_swresample PROPERTIES
-        IMPORTED_LOCATION "${FFMPEG_LIB_DIR}/swresample.lib"
-        INTERFACE_INCLUDE_DIRECTORIES "${FFMPEG_INCLUDE_DIR}"
-    )
-    add_dependencies(ffmpeg_swresample ffmpeg_external)
-
-    add_library(ffmpeg_swscale STATIC IMPORTED GLOBAL)
-    set_target_properties(ffmpeg_swscale PROPERTIES
-        IMPORTED_LOCATION "${FFMPEG_LIB_DIR}/swscale.lib"
-        INTERFACE_INCLUDE_DIRECTORIES "${FFMPEG_INCLUDE_DIR}"
-    )
-    add_dependencies(ffmpeg_swscale ffmpeg_external)
-
-    add_library(ffmpeg INTERFACE)
-    target_link_libraries(ffmpeg INTERFACE
-        ffmpeg_avcodec
-        ffmpeg_avformat
-        ffmpeg_avutil
-        ffmpeg_swresample
-        ffmpeg_swscale
-        bcrypt
-        secur32
-        ws2_32
-        user32
-        advapi32
-        ole32
-        shell32
-    )
-
-    set(PS2X_FFMPEG_BIN_DIR "${FFMPEG_BIN_DIR}" CACHE INTERNAL "Directory containing FFmpeg runtime DLLs")
-    set(PS2X_COPY_FFMPEG_DLLS_SCRIPT
-        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CopyFfmpegDlls.cmake"
-        CACHE INTERNAL
-        "Script used to stage FFmpeg runtime DLLs beside executables")
-else()
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET GLOBAL
-        libavcodec
-        libavformat
-        libavutil
-        libswresample
-        libswscale
-    )
-
-    add_library(ffmpeg INTERFACE)
-    target_link_libraries(ffmpeg INTERFACE PkgConfig::FFMPEG)
-endif()
-
-function(ps2x_stage_ffmpeg_runtime_dlls target_name)
-    # [gta-recomp] PS2X_ENABLE_FFMPEG too: a build tree configured with FFmpeg keeps PS2X_FFMPEG_BIN_DIR in its cache
-    if(NOT WIN32 OR NOT PS2X_ENABLE_FFMPEG)
-        return()
-    endif()
-
-    if(NOT PS2X_FFMPEG_BIN_DIR OR NOT PS2X_COPY_FFMPEG_DLLS_SCRIPT)
-        return()
-    endif()
-
-    if(TARGET ffmpeg_external)
-        add_dependencies(${target_name} ffmpeg_external)
-    endif()
-
-    add_custom_command(
-        TARGET ${target_name} POST_BUILD
-        COMMAND "${CMAKE_COMMAND}"
-        "-Dsource_dir=${PS2X_FFMPEG_BIN_DIR}"
-        "-Ddest_dir=$<TARGET_FILE_DIR:${target_name}>"
-        -P "${PS2X_COPY_FFMPEG_DLLS_SCRIPT}"
-        VERBATIM
-    )
-endfunction()
+# [gta-recomp] No FFmpeg (DECISIONS.md 2026-11-26): the movies are decoded by the game's own src/video/mpeg2.cpp; the
+# runtime's sceMpeg HLE, which Vice City Stories never reaches, keeps its stub frames (PS2X_HAS_FFMPEG=0).
 
 add_library(ps2_runtime STATIC
     src/lib/game_overrides.cpp
@@ -363,25 +92,9 @@ add_library(ps2_runtime STATIC
     src/lib/games_database.cpp
 )
 
-# [gta-recomp] GS on the graphics card: paraLLEl-GS (Vulkan compute, LGPLv3+). Integration ported from
-# BigDaddyJRich/PS2Recomp (hctp branch, GPL-3.0). Without PS2X_PARALLEL_GS_DIR only the CPU renderer exists.
-set(PS2X_PARALLEL_GS_DIR "" CACHE PATH "paraLLEl-GS source tree (optional Vulkan GS renderer)")
-target_sources(ps2_runtime PRIVATE src/lib/gs/gs_gpu.cpp src/lib/gs/gs_hw.cpp)
-if(PS2X_PARALLEL_GS_DIR AND EXISTS "${PS2X_PARALLEL_GS_DIR}/gs/gs_interface.hpp" AND WIN32)
-    # paraLLEl-GS picks the static C runtime when none is set; everything else uses the DLL one
-    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-    set(PARALLEL_GS_STANDALONE ON CACHE BOOL "" FORCE)
-    add_subdirectory("${PS2X_PARALLEL_GS_DIR}" "${CMAKE_BINARY_DIR}/parallel-gs" EXCLUDE_FROM_ALL)
-    target_sources(ps2_runtime PRIVATE src/lib/gs/gs_gpu_parallel.cpp)
-    set_source_files_properties(src/lib/gs/gs_gpu_parallel.cpp PROPERTIES
-        COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN;_SILENCE_CXX20_IS_POD_DEPRECATION_WARNING")
-    target_link_libraries(ps2_runtime PRIVATE parallel-gs)
-    target_compile_definitions(ps2_runtime PRIVATE PS2X_HAS_PARALLEL_GS=1)
-    message(STATUS "paraLLEl-GS: ${PS2X_PARALLEL_GS_DIR}")
-else()
-    target_sources(ps2_runtime PRIVATE src/lib/gs/gs_gpu_none.cpp)
-endif()
-
+# [gta-recomp] The GS renderers: the native one (gs_hw.cpp, Metal through src/rhi) and the CPU one (the reference).
+# paraLLEl-GS (Vulkan compute) went with the other platforms (DECISIONS.md 2026-12-08).
+target_sources(ps2_runtime PRIVATE src/lib/gs/gs_gpu.cpp src/lib/gs/gs_hw.cpp src/lib/gs/gs_gpu_none.cpp)
 if(PS2X_ENABLE_RUNTIME_LOGS)
     target_compile_definitions(ps2_runtime PUBLIC
         PS2_RUNTIME_LOGS=1
@@ -412,13 +125,8 @@ if(PS2X_STRICT_RETURN_DIAGNOSTICS)
 endif()
 
 target_compile_definitions(ps2_runtime PRIVATE
-    PS2X_HAS_FFMPEG=$<BOOL:${PS2X_ENABLE_FFMPEG}>
+    PS2X_HAS_FFMPEG=0
 )
-
-# [gta-recomp] control channel sockets (src/lib/ps2_control.cpp)
-if(WIN32)
-    target_link_libraries(ps2_runtime PRIVATE ws2_32)
-endif()
 
 file(GLOB_RECURSE KERNEL_SRC_FILES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lib/Kernel/*.cpp"
@@ -440,27 +148,17 @@ file(GLOB RUNNER_SRC_FILES CONFIGURE_DEPENDS
 list(APPEND RUNNER_SRC_FILES ${PS2X_RUNNER_EXTRA_SOURCES})
 
 set(RUNNER_MAIN_CPP "${PS2X_RUNNER_SOURCE_DIR}/main.cpp")
-set(ROOT_MAIN_CPP "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
-
 if(PS2X_RUNNER_MAIN)
     list(APPEND RUNNER_SRC_FILES "${PS2X_RUNNER_MAIN}")
 elseif(EXISTS "${RUNNER_MAIN_CPP}")
     list(APPEND RUNNER_SRC_FILES "${RUNNER_MAIN_CPP}")
-elseif(EXISTS "${ROOT_MAIN_CPP}")
-    list(APPEND RUNNER_SRC_FILES "${ROOT_MAIN_CPP}")
-endif()
-
-if(PS2X_IS_ANDROID)
-    add_library(ps2EntryRunner SHARED
-        ${RUNNER_SRC_FILES}
-    )
-
-    target_link_options(ps2EntryRunner PRIVATE "-Wl,--undefined=ANativeActivity_onCreate")
 else()
-    add_executable(ps2EntryRunner
-        ${RUNNER_SRC_FILES}
-    )
+    message(FATAL_ERROR "No main(): set PS2X_RUNNER_MAIN (gta-recomp: src/main.cpp)")
 endif()
+
+add_executable(ps2EntryRunner
+    ${RUNNER_SRC_FILES}
+)
 
 if(PS2X_ENABLE_RUNNER_UNITY_BUILD)
     set_target_properties(ps2EntryRunner PROPERTIES
@@ -499,31 +197,25 @@ if(PS2X_DEFAULT_BOOT_ELF_DEFINE)
     )
 endif()
 
-if(MSVC)
-    target_compile_options(ps2EntryRunner PRIVATE /FS)
-endif()
-
 target_include_directories(ps2_runtime PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/src/lib/Kernel
 )
 
-target_link_libraries(ps2_runtime PUBLIC ps2_host_backend ffmpeg ps2_iop)
+target_link_libraries(ps2_runtime PUBLIC ps2_host_backend ps2_iop)
 target_link_libraries(ps2EntryRunner
     PRIVATE
     ps2_runtime
 )
 target_include_directories(ps2EntryRunner PRIVATE "${PS2X_RUNNER_SOURCE_DIR}")
 
-if(PS2X_ENABLE_DEBUG_UI AND NOT PS2X_IS_VITA AND NOT PS2X_IS_ANDROID)
+if(PS2X_ENABLE_DEBUG_UI)
     target_sources(ps2EntryRunner PRIVATE
         src/lib/ps2_debug_panel.cpp
     )
     target_link_libraries(ps2EntryRunner PRIVATE imgui)
     target_compile_definitions(ps2EntryRunner PRIVATE PS2X_ENABLE_DEBUG_UI=1)
 endif()
-
-ps2x_stage_ffmpeg_runtime_dlls(ps2EntryRunner)
 
 # [gta-recomp] marks the start of the game's link for tools/build.py's progress: Ninja prints a step when it ends, and
 # with ThinLTO the link is the longest step of a build (the whole game is optimised and compiled to machine code there)
@@ -532,68 +224,9 @@ add_custom_command(TARGET ps2EntryRunner PRE_LINK
     VERBATIM
 )
 
-if(PS2X_IS_VITA)
-    set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d PARENTAL_LEVEL=1") 
-    set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
-
-    if(PS2X_VITA_CREATE_PACKAGE)
-        set(PS2X_VITA_VPK_FILES "")
-
-        foreach(PS2X_VITA_MODULE IN ITEMS
-            libgpu_es4_ext.suprx
-            libIMGEGL.suprx
-            libGLESv2.suprx
-            libpvrPSP2_WSEGL.suprx
-            libGL.suprx)
-            set(PS2X_VITA_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/vita/module/${PS2X_VITA_MODULE}")
-
-            if(EXISTS "${PS2X_VITA_MODULE_PATH}")
-                list(APPEND PS2X_VITA_VPK_FILES FILE "${PS2X_VITA_MODULE_PATH}" "module/${PS2X_VITA_MODULE}")
-            else()
-                message(WARNING
-                    "Missing ${PS2X_VITA_MODULE_PATH}; the vpk will rely on ur0:data/external/ for it")
-            endif()
-        endforeach()
-
-        vita_create_self(eboot.bin ps2EntryRunner UNSAFE)
-        vita_create_vpk(ps2EntryRunner.vpk ${PS2X_VITA_TITLEID} eboot.bin
-            VERSION ${PS2X_VITA_VERSION}
-            NAME ${PS2X_VITA_APP_NAME}
-            ${PS2X_VITA_VPK_FILES}
-        )
-    endif()
-endif()
-
 if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
     EnableFastReleaseMode(ps2_runtime)
     EnableFastReleaseMode(ps2EntryRunner)
-
-    if(WIN32 AND NOT PS2X_SHOW_WINDOWS_CONSOLE)
-        if(MSVC)
-            target_link_options(ps2EntryRunner PRIVATE
-                $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/SUBSYSTEM:WINDOWS>
-                $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:/ENTRY:mainCRTStartup>
-            )
-        elseif(MINGW)
-            target_link_options(ps2EntryRunner PRIVATE
-                $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-mwindows>
-            )
-        endif()
-    endif()
-endif()
-
-# Vita: Work around for GCC 10's LTO plugin
-if(PS2X_IS_VITA)
-    target_link_options(ps2EntryRunner PRIVATE "-Wl,--allow-multiple-definition")
-    target_sources(ps2EntryRunner PRIVATE src/lib/ps2_vita_runtime.cpp)
-    set_source_files_properties(src/lib/ps2_vita_runtime.cpp PROPERTIES
-        SKIP_UNITY_BUILD_INCLUSION TRUE
-        COMPILE_OPTIONS "-fno-lto"
-    )
-endif()
-
-if(PS2X_IS_ANDROID)
-    target_sources(ps2EntryRunner PRIVATE src/lib/ps2_android_runtime.cpp)
 endif()
 
 install(TARGETS ps2_runtime ps2EntryRunner
@@ -601,14 +234,6 @@ install(TARGETS ps2_runtime ps2EntryRunner
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
 )
-
-if(WIN32 AND PS2X_ENABLE_FFMPEG)
-    install(DIRECTORY "${FFMPEG_BIN_DIR}/"
-        DESTINATION bin
-        FILES_MATCHING
-        PATTERN "*.dll"
-    )
-endif()
 
 install(DIRECTORY include/
     DESTINATION include

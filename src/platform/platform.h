@@ -117,8 +117,7 @@ namespace platform
         const char *title = "";
         int width = 640;
         int height = 448;
-        bool hidden = false; // not on the desktop or taskbar (scripted test runs)
-        bool vulkan = false; // for a Vulkan renderer (the surface comes from vulkanCreateSurface)
+        bool hidden = false; // not on the desktop or in the Dock (scripted test runs)
     };
 
     // Where the window was on the desktop, to open it there again (main.cpp keeps it in vcs.ini as window.*).
@@ -146,21 +145,16 @@ namespace platform
     void setFullscreen(bool on);
     bool fullscreen();
 
-    // Main thread. Creates the window (no graphics API attached: the renderer makes its swapchain on
-    // nativeWindow()) and the Dear ImGui context with its input backend; the ImGui renderer belongs to the RHI.
+    // Main thread. Creates the window (the renderer draws into its CAMetalLayer: metalLayer()) and the Dear ImGui
+    // context with its input backend; the ImGui renderer belongs to the RHI.
     bool init(const WindowDesc &desc);
     void shutdown();
     bool ready();
-    void *nativeWindow(); // HWND on Windows, null elsewhere
 
     bool windowHidden(); // made with WindowDesc::hidden
 
-    // For the Metal renderer (macOS): the window's CAMetalLayer, made on the first call. Null elsewhere. Main thread.
+    // For the Metal renderer: the window's CAMetalLayer, made on the first call. Main thread.
     void *metalLayer();
-
-    // For the Vulkan renderer (rhi::VulkanWindow), on a window made with WindowDesc::vulkan. Main thread.
-    const char *const *vulkanInstanceExtensions(uint32_t *count); // the instance extensions the surface needs
-    bool vulkanCreateSurface(void *instance, uint64_t *surface);  // VkInstance -> VkSurfaceKHR
 
     // Main thread, once per host frame, in this order:
     //   pumpEvents()      events + input snapshot
@@ -187,6 +181,14 @@ namespace platform
     bool frameLeadRan();
     bool frameSlept(); // the last waitNextFrame waited for its time (false: the host frame took the whole period or more)
     void setFrameRate(double hz); // host frames per second for waitNextFrame (any thread; 60 by default)
+    // Display-locked pacing (docs/PERFORMANCE.md 34): with it on and the display's refresh known (a CADisplayLink of the
+    // window), waitNextFrame starts each host frame `renderBudgetNs` before the refresh it is to be shown at - the
+    // refresh every `1 / setFrameRate` (rounded to whole refreshes), so frames never queue behind each other - and
+    // presentTargetNs() names that refresh. Off, or no refresh known: the timer as before. VCS_DISPLAY_LINK=0: always
+    // the timer. Main thread.
+    void setDisplayPaced(bool on);
+    void setRenderBudget(int64_t ns); // the main thread's frame + the GPU's + a margin (the runtime measures them)
+    int64_t presentTargetNs();        // the refresh the current host frame is for (steady_clock ns); 0 with the timer
     double displayRefreshHz();    // the window's monitor's refresh rate (60 when unknown)
     void delayPrecise(uint64_t ns); // sleep with sub-millisecond precision (any thread)
 
