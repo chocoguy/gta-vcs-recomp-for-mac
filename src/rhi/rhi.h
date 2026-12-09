@@ -330,6 +330,12 @@ namespace rhi
         // The input snapshot time (steady_clock ns) of the frame about to be presented: the backend reports the input to
         // GPU-done and input-to-screen delays with it (PS2X_RHI_STATS). Before present.
         virtual void setFrameInputTime(int64_t) {}
+        // The refresh the frame about to be presented is for (steady_clock ns; 0: as soon as it is ready): with
+        // display-locked pacing it is shown at that refresh, never one early (platform::presentTargetNs). Before present.
+        virtual void setPresentTime(int64_t) {}
+        // The GPU's time for a frame: the 95th percentile of recent frames (ns; 0 while unknown) - the frame pacer's
+        // budget (docs/PERFORMANCE.md 34). Any thread.
+        virtual int64_t gpuFrameNs() const { return 0; }
 
         // ---- Dear ImGui renderer (the ImGui context belongs to the platform layer) ---------------------------------
         virtual bool uiInit() = 0;

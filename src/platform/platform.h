@@ -181,6 +181,14 @@ namespace platform
     bool frameLeadRan();
     bool frameSlept(); // the last waitNextFrame waited for its time (false: the host frame took the whole period or more)
     void setFrameRate(double hz); // host frames per second for waitNextFrame (any thread; 60 by default)
+    // Display-locked pacing (docs/PERFORMANCE.md 34): with it on and the display's refresh known (a CADisplayLink of the
+    // window), waitNextFrame starts each host frame `renderBudgetNs` before the refresh it is to be shown at - the
+    // refresh every `1 / setFrameRate` (rounded to whole refreshes), so frames never queue behind each other - and
+    // presentTargetNs() names that refresh. Off, or no refresh known: the timer as before. VCS_DISPLAY_LINK=0: always
+    // the timer. Main thread.
+    void setDisplayPaced(bool on);
+    void setRenderBudget(int64_t ns); // the main thread's frame + the GPU's + a margin (the runtime measures them)
+    int64_t presentTargetNs();        // the refresh the current host frame is for (steady_clock ns); 0 with the timer
     double displayRefreshHz();    // the window's monitor's refresh rate (60 when unknown)
     void delayPrecise(uint64_t ns); // sleep with sub-millisecond precision (any thread)
 

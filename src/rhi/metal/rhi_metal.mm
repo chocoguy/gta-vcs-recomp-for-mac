@@ -255,8 +255,13 @@ namespace rhi
                     m_layer.device = device;
                     m_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
                     m_layer.framebufferOnly = YES;
+                    // three: at 120 Hz a frame's CPU + GPU time (~10 ms) is longer than a refresh, so the next frame is
+                    // drawn while one waits for its refresh and another is on screen. Display-locked pacing keeps them
+                    // from queueing (docs/PERFORMANCE.md 34); the queue that filled before came from the timer
                     m_layer.maximumDrawableCount = 3;
                     m_layer.displaySyncEnabled = YES;
+                    // nothing behind it to blend with: full screen can go to the display without the compositor
+                    m_layer.opaque = YES;
                     m_layer.drawableSize = CGSizeMake(m_width, m_height);
                     CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
                     m_layer.colorspace = srgb; // the values as they are, shown as sRGB: as D3D11's and Vulkan's UNORM swapchains
@@ -895,6 +900,10 @@ namespace rhi
 
             void setFrameInputTime(int64_t ns) override { m_pendingInputNs = ns; }
 
+            void setPresentTime(int64_t steadyNs) override { m_presentAtNs = steadyNs; }
+
+            int64_t gpuFrameNs() const override { return m_gpuTimes->p95.load(std::memory_order_relaxed); }
+
             void present(PresentMode mode) override
             {
                 if (m_inPass)
@@ -922,27 +931,34 @@ namespace rhi
                               timing->presented(frame, d.presentedTime, inputNs);
                             }];
                         }
-                        [m_cmd presentDrawable:m_drawable];
+                        // display-locked pacing: at the refresh the frame was made for (it can't go a refresh early - a
+                        // frame of a 60 cap on a 120 Hz display would then show for one refresh and the next for three)
+                        if (m_presentAtNs > 0 && sync)
+                        {
+                            const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                            const CFTimeInterval at = CACurrentMediaTime() + static_cast<double>(m_presentAtNs - now) / 1e9;
+                            [m_cmd presentDrawable:m_drawable atTime:at];
+                        }
+                        else
+                            [m_cmd presentDrawable:m_drawable];
                     }
                 }
                 dispatch_semaphore_t sem = m_frameSemaphore;
-                if (m_stats)
-                {
-                    // PS2X_RHI_STATS: the frame's GPU time and when the GPU finished it (CFTimeInterval: the host's
-                    // mach clock in seconds, as CACurrentMediaTime)
-                    std::shared_ptr<Timing> timing = m_timing;
-                    const int64_t inputNs = m_pendingInputNs;
-                    const uint64_t frame = m_frameSerial;
-                    [m_cmd addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+                // the frame's GPU time, always (the frame pacer's budget: gpuFrameNs); with PS2X_RHI_STATS also when the
+                // GPU finished it (CFTimeInterval: the host's mach clock in seconds, as CACurrentMediaTime)
+                std::shared_ptr<Timing> timing = m_stats ? m_timing : nullptr;
+                std::shared_ptr<GpuTimes> gpuTimes = m_gpuTimes;
+                const int64_t inputNs = m_pendingInputNs;
+                const uint64_t frame = m_frameSerial;
+                [m_cmd addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+                  gpuTimes->add(cb.GPUStartTime, cb.GPUEndTime);
+                  if (timing)
                       timing->completed(frame, cb.GPUStartTime, cb.GPUEndTime, inputNs);
-                      dispatch_semaphore_signal(sem);
-                    }];
-                }
-                else
-                    [m_cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-                      dispatch_semaphore_signal(sem);
-                    }];
+                  dispatch_semaphore_signal(sem);
+                }];
                 m_pendingInputNs = 0;
+                m_presentAtNs = 0;
                 [m_cmd commit];
                 m_cmd = nil;
                 m_drawable = nil;
@@ -1272,6 +1288,29 @@ namespace rhi
                 m_timing->report();
             }
 
+            // Recent frames' GPU times (gpuFrameNs: the frame pacer's budget), from the completion handlers
+            struct GpuTimes
+            {
+                std::mutex mutex;
+                std::array<int64_t, 64> recent{};
+                uint32_t count = 0;
+                std::atomic<int64_t> p95{0};
+
+                void add(CFTimeInterval start, CFTimeInterval end)
+                {
+                    if (!(start > 0.0 && end >= start))
+                        return;
+                    std::lock_guard<std::mutex> lock(mutex);
+                    recent[count++ % recent.size()] = static_cast<int64_t>((end - start) * 1e9);
+                    if (count % 8u)
+                        return;
+                    const uint32_t n = std::min<uint32_t>(count, static_cast<uint32_t>(recent.size()));
+                    std::array<int64_t, 64> sorted = recent;
+                    std::nth_element(sorted.begin(), sorted.begin() + n * 95 / 100, sorted.begin() + n);
+                    p95.store(sorted[n * 95 / 100], std::memory_order_relaxed);
+                }
+            };
+
             // PS2X_RHI_STATS timing (docs/PERFORMANCE.md): filled from Metal's completion / presentation handlers (other
             // threads) and from the drawable wait, printed with the per-frame line every 5 s. Times from Metal are
             // CFTimeInterval on the host's mach clock (CACurrentMediaTime); the input times are steady_clock ns
@@ -1416,6 +1455,8 @@ namespace rhi
             // shared with the handlers, which may run after the device is gone
             std::shared_ptr<Timing> m_timing = std::make_shared<Timing>();
             int64_t m_pendingInputNs = 0; // setFrameInputTime: the frame about to be presented
+            int64_t m_presentAtNs = 0;    // setPresentTime: the refresh it is for
+            std::shared_ptr<GpuTimes> m_gpuTimes = std::make_shared<GpuTimes>();
         };
 
         MtlTexture::~MtlTexture() = default; // bound textures are held by id: nothing dangles

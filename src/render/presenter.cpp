@@ -249,6 +249,10 @@ namespace present
 
     void setFrameInputTime(int64_t steadyNs) { g_device->setFrameInputTime(steadyNs); }
 
+    void setPresentTime(int64_t steadyNs) { g_device->setPresentTime(steadyNs); }
+
+    int64_t gpuFrameNs() { return g_device ? g_device->gpuFrameNs() : 0; }
+
     bool frameLuma(const Picture &picture, int srcWidth, int srcHeight, float &mean)
     {
         constexpr int kW = 32, kH = 24;

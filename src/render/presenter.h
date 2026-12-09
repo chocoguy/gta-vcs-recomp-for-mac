@@ -48,6 +48,8 @@ namespace present
                     float frameAspect = 0.0f);
     void present();
     void setFrameInputTime(int64_t steadyNs); // the shown frame's input snapshot (rhi::Device::setFrameInputTime)
+    void setPresentTime(int64_t steadyNs);    // the refresh it is for (rhi::Device::setPresentTime; 0: when ready)
+    int64_t gpuFrameNs();                     // recent frames' GPU time, 95th percentile (rhi::Device::gpuFrameNs)
     // How present() shows frames (the Display > Vertical sync setting; main thread).
     void setPresentMode(int mode); // rhi::Device::PresentMode: 0 Immediate, 1 Vsync, 2 Tearing
 

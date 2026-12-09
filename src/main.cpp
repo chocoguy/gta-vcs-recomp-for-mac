@@ -570,7 +570,10 @@ namespace
         s.choices = {{"Off", 0}, {"On", 1}, {"Off, allow tearing (VRR)", 2}};
         s.defaultValue = kVsyncDefault;
         s.env = "VCS_VSYNC";
-        s.onChange = [](int v) { present::setPresentMode(v); };
+        s.onChange = [](int v) {
+            present::setPresentMode(v);
+            platform::setDisplayPaced(v == 1); // vertical sync on: host frames on the display's refresh (PERFORMANCE.md 34)
+        };
         settings::add(s);
 
         s = {};

@@ -1,5 +1,6 @@
 // SDL3 implementation of platform.h.
 #include "platform/platform.h"
+#include "platform/display_link.h"
 #include "platform/deflate.h"
 
 #include <SDL3/SDL.h>
@@ -72,6 +73,11 @@ namespace platform
         FrameLead g_atLead = nullptr;
         bool g_leadRan = false;
         bool g_slept = false; // the last waitNextFrame waited (frameSlept)
+        // display-locked pacing (setDisplayPaced), main thread
+        bool g_displayPaced = false;
+        int64_t g_renderBudgetNs = 12000000; // setRenderBudget; until measured, 12 ms
+        int64_t g_lastTargetNs = 0, g_presentTargetNs = 0;
+        bool g_pacingReported = false, g_pacingByDisplay = false;
         // keyPressed edges seen by input refreshes between frames, reported at the next frame-start pump
         std::array<bool, KEY_COUNT> g_edgesPending{};
         uint64_t g_mouseMovedNs = 0;
@@ -445,6 +451,7 @@ namespace platform
         if (g_gamepad)
             SDL_CloseGamepad(g_gamepad);
         g_gamepad = nullptr;
+        vsync::stop();
         if (g_metalView)
             SDL_Metal_DestroyView(g_metalView);
         g_metalView = nullptr;
@@ -463,7 +470,12 @@ namespace platform
         if (!g_window)
             return nullptr;
         if (!g_metalView)
+        {
             g_metalView = SDL_Metal_CreateView(g_window);
+            // the display's refresh, for display-locked pacing (an SDL_MetalView is the window's NSView)
+            if (g_metalView && !g_hiddenWindow)
+                vsync::start(g_metalView);
+        }
         if (!g_metalView)
         {
             std::fprintf(stderr, "[platform] SDL_Metal_CreateView: %s\n", SDL_GetError());
@@ -690,10 +702,90 @@ namespace platform
 
     void delayPrecise(uint64_t ns) { SDL_DelayPrecise(ns); }
 
+    namespace
+    {
+        int64_t steadyNowNs()
+        {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+
+        // Sleeps until `startNs` (steady_clock), calling the frame lead's callback `leadNs` before it when that is still
+        // ahead (waitNextFrame's contract)
+        void sleepUntilFrameStart(int64_t startNs)
+        {
+            const int64_t now = steadyNowNs();
+            g_leadRan = false;
+            g_slept = false;
+            if (startNs <= now)
+                return;
+            g_slept = true;
+            const int64_t lead = static_cast<int64_t>(g_leadNs);
+            if (g_atLead && lead > 0 && startNs - lead > now)
+            {
+                SDL_DelayPrecise(static_cast<uint64_t>(startNs - lead - now));
+                g_atLead();
+                g_leadRan = true;
+            }
+            const int64_t after = steadyNowNs();
+            if (startNs > after)
+                SDL_DelayPrecise(static_cast<uint64_t>(startNs - after));
+        }
+
+        // Display-locked pacing (docs/PERFORMANCE.md 34): the host frame for the refresh `interval` refreshes after the
+        // last one's, started its render budget before it. False when the display's refresh isn't known (the timer).
+        bool waitForDisplay(uint64_t framePeriodNs)
+        {
+            static const bool allowed = [] {
+                const char *e = std::getenv("VCS_DISPLAY_LINK");
+                return !(e && e[0] == '0');
+            }();
+            int64_t refresh = 0, period = 0;
+            if (!allowed || !g_displayPaced || g_hiddenWindow || !vsync::latest(refresh, period))
+            {
+                g_lastTargetNs = 0;
+                return false;
+            }
+            // whole refreshes per host frame: a 60 cap on a 120 Hz display shows each frame for two
+            const int64_t interval = std::max<int64_t>(1, (static_cast<int64_t>(framePeriodNs) + period / 2) / period);
+            const int64_t now = steadyNowNs();
+            int64_t target = g_lastTargetNs ? g_lastTargetNs + interval * period : refresh + period;
+            target = refresh + ((target - refresh + period / 2) / period) * period; // on the display's grid
+            // a frame that can no longer make its refresh goes to the next one (late, not queued behind another)
+            while (target - g_renderBudgetNs < now)
+                target += period;
+            // never far ahead: the display link's phase moved (another display, a mode change)
+            if (target - now > g_renderBudgetNs + 2 * interval * period)
+                target = refresh + ((now + g_renderBudgetNs - refresh) / period + 1) * period;
+            g_lastTargetNs = target;
+            g_presentTargetNs = target;
+            sleepUntilFrameStart(target - g_renderBudgetNs);
+            return true;
+        }
+    }
+
+    void setDisplayPaced(bool on) { g_displayPaced = on; }
+
+    void setRenderBudget(int64_t ns) { g_renderBudgetNs = std::clamp<int64_t>(ns, 2000000, 100000000); }
+
+    int64_t presentTargetNs() { return g_presentTargetNs; }
+
     void waitNextFrame()
     {
         // 60 host frames per second by default, as raylib's SetTargetFPS(60) did; setFrameRate changes it
         const uint64_t kPeriodNs = g_framePeriodNs.load(std::memory_order_relaxed);
+        const bool byDisplay = waitForDisplay(kPeriodNs);
+        if (byDisplay != g_pacingByDisplay || !g_pacingReported)
+        {
+            g_pacingReported = true;
+            g_pacingByDisplay = byDisplay;
+            std::fprintf(stderr, "[platform] host frames paced by %s\n", byDisplay ? "the display's refresh" : "the timer");
+        }
+        if (byDisplay)
+        {
+            g_nextFrameNs = 0;
+            return;
+        }
+        g_presentTargetNs = 0;
         const uint64_t now = SDL_GetTicksNS();
         g_nextFrameNs = g_nextFrameNs ? g_nextFrameNs + kPeriodNs : now + kPeriodNs;
         g_leadRan = false;
