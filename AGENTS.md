@@ -10,15 +10,14 @@ detailed knowledge lives in `docs/`:
 | [docs/PROGRESS.md](docs/PROGRESS.md) | Status per area, open bugs, and the table of debug switches (`PS2X_*`, `VCS_*`) |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Why things are the way they are; the user's decisions |
 | [docs/PS2RECOMP_PATCHES.md](docs/PS2RECOMP_PATCHES.md) | Every change to the vendored PS2Recomp runtime, with the reason |
-| [docs/NATIVE_RENDERER.md](docs/NATIVE_RENDERER.md) | The D3D11 renderer: layers, stages, HLE method |
+| [docs/NATIVE_RENDERER.md](docs/NATIVE_RENDERER.md) | The native renderer (written for D3D11, now Metal): layers, stages, HLE method |
 | [docs/SETTINGS_MENU_WIDESCREEN.md](docs/SETTINGS_MENU_WIDESCREEN.md) | Settings registry / menu, Hor+ widescreen |
 | [docs/FULLY_NATIVE.md](docs/FULLY_NATIVE.md) | The steps left until a normal frame is fully native, with their status - the working list |
 | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Frame rate well past 100 fps everywhere: how it is measured, what was done (numbers), what is next |
 | [docs/RSL_SUBMISSION.md](docs/RSL_SUBMISSION.md) | Plan: render submission at the RSL level (milestone 7) - draws from the game's render calls instead of DMA packets |
 | [docs/DISC.md](docs/DISC.md), [docs/CONTROLS.md](docs/CONTROLS.md) | Disc layout; keyboard / gamepad mapping |
 | [docs/TRAINER.md](docs/TRAINER.md) | The trainer (F5): what it does, how (the game's script commands), its check |
-| [docs/LINUX.md](docs/LINUX.md) | The Linux build: packages, flags, the Vulkan backend, what differs from Windows, the work list |
-| [docs/MACOS.md](docs/MACOS.md) | The macOS build (Apple Silicon): Apple's tools only, the Metal backend, sse2neon, what differs, the work list |
+| [docs/MACOS.md](docs/MACOS.md) | The platform (Apple Silicon only): Apple's tools only, the Metal backend, sse2neon, the work list |
 | [docs/LAUNCHER.md](docs/LAUNCHER.md) | The launcher and releases: what a release holds, the player's flow, the tools behind each button, the `@vcs` events, what was checked |
 
 **When you learn something about the game, write it into docs/game-internals.md in the same change.**
@@ -29,10 +28,10 @@ choices).
 ## What the project is
 
 - GTA: Vice City Stories (PS2, SLUS-21590 USA) statically recompiled to C++ (PS2Recomp, vendored and
-  heavily modified in `third_party/PS2Recomp`), turned step by step into a native port: native D3D11
-  rendering of the game's models (`src/game/vcs_hle_world.cpp`), SDL3 platform layer, settings menu.
-- Windows, Linux (docs/LINUX.md: clang, Vulkan; a plain host build) and macOS on Apple Silicon (docs/MACOS.md: Apple
-  clang, Metal). The Steam Deck is postponed.
+  heavily modified in `third_party/PS2Recomp`), turned step by step into a native port: native Metal
+  rendering of the game's models (`src/game/vcs_hle_world.cpp`), a macOS platform layer, settings menu.
+- **Apple Silicon Macs only** (docs/MACOS.md: Apple clang, Metal, macOS 26+): a hard fork of the Windows / Linux / macOS
+  project (DECISIONS.md 2026-12-08). Don't add code for other platforms.
 - Distribution is source-only, bring your own disc. **Never commit game code or data**: no ISO, no
   ELF, no generated C++ (`generated/`), no disassembly listings, no extracted assets. Analysis dumps go
   to `build/analysis/` (ignored). Function maps (names + addresses) and docs describing behaviour are
@@ -45,7 +44,7 @@ choices).
 |---|---|
 | `src/main.cpp` | Launcher: ISO, settings registration, runtime start |
 | `src/game/` | Game-specific code: overrides / hooks (`vcs_overrides.cpp`), native draw HLE (`vcs_hle_world.cpp`), display (`vcs_display.cpp`), the trainer (`vcs_trainer.cpp`), frame timing (`vcs_framerate.cpp`, per-frame mission meters `vcs_script_timing.cpp`, particles `vcs_particle_timing.cpp`, lightning / clouds / shake / other effects `vcs_effects_timing.cpp`), the player's controls (`vcs_input.cpp`; free aim `vcs_aim.cpp`; the pause menu's keys and mouse `vcs_frontend.cpp`), the game's music / effects levels as settings (`vcs_volume.cpp`), button prompts by device (`vcs_prompts.cpp`, its glyphs `vcs_glyph_art.cpp`), traffic / pedestrian density and draw distance (`vcs_world_detail.cpp`), the NPC drive-by's fire rate (`vcs_driveby.cpp`), mission scripts stuck above 30 fps (`vcs_script_fixes.cpp`) |
-| `src/render/`, `src/rhi/`, `src/platform/` | Presenter + shaders (HLSL; DXBC by fxc, SPIR-V by `tools/hlsl_spirv.py`, MSL by `tools/hlsl_msl.py`), the RHI (backends `d3d11/`, `vulkan/`, `metal/`, `null/`; only they see a graphics API), SDL3 platform layer |
+| `src/render/`, `src/rhi/`, `src/platform/` | Presenter + shaders (MSL, made from HLSL by `tools/hlsl_msl.py`), the RHI (backends `metal/` and `null/`; only they see a graphics API), the platform layer (window, input, audio) |
 | `src/video/` | The movies' MPEG-2 decoder (`mpeg2.cpp`, ISO/IEC 13818-2; no FFmpeg since 2026-11-26) and YCbCr -> RGBA (`yuv.cpp`) |
 | `src/sound/` | Sony's libsd on the host (the native sound driver in `src/game/vcs_sound.cpp` drives the SPU2 through it) |
 | `src/settings/`, `src/ui/` | Settings registry + vcs.ini, the in-game settings menu (F2), the trainer menu (F5) |
@@ -53,7 +52,7 @@ choices).
 | `third_party/PS2Recomp/ps2xRuntime` | The runtime (EE, VIF, VU1, GS HW backend, IOP host, stubs); our changes marked `[gta-recomp]` |
 | `game/vcs/` | Recompiler config, function map, VU1 upload list |
 | `tools/` | Python 3 tools (standard library only) - see below |
-| `launcher/` | `VCSLauncher.exe` / Linux `VCSLauncher` / macOS `VCSLauncher.app` (a CMake project of its own, no third-party code: its own window - Win32, X11 / Wayland or Cocoa -, renderer - D3D11, Vulkan or Metal, one `ui.hlsl` -, DirectWrite / FreeType / Core Text text, its own icons, animated UI, after uppies): disc, build tools, build, play - a front end over `tools/` (docs/LAUNCHER.md) |
+| `launcher/` | `VCSLauncher.app` (a CMake project of its own): disc, build tools, build, play - a front end over `tools/` (docs/LAUNCHER.md) |
 
 ## Build and run
 
@@ -62,9 +61,8 @@ python tools/build.py                       # rebuild after code changes (--reco
 python tools/build.py --recompile [ISO]     # disc -> generated C++ -> build (slow)
 python tools/build.py --iop-tests           # SPU2 unit tests (reverb, interpolation, noise, PMON)
 python tools/build.py --quick               # no LTO (= --opt none): fast relinks; kept until --opt lto
-python tools/build.py --check-deps          # Linux: missing packages and the command that installs them; macOS: the
-                                            # Command Line Tools (docs/MACOS.md)
-python tools/shaders.py build|check         # the Vulkan / Metal shaders: compiled once (pinned glslang + SPIRV-Cross,
+python tools/build.py --check-deps          # Apple's Command Line Tools there? (docs/MACOS.md)
+python tools/shaders.py build|check         # the Metal shaders: compiled once (pinned glslang + SPIRV-Cross,
                                             # tools/shader_tools.py) and committed in compiled/; after editing an .hlsl,
                                             # build (build.py does it when it sees the change) and commit compiled/ too
 python tools/build.py --opt none|lto|pgo    # game optimisation, kept until changed (lto: the default; pgo: ThinLTO + profile, trains if needed)
@@ -72,28 +70,24 @@ python tools/bench.py [OUT]                  # game-thread benchmark: fixed city
 python tools/cruise.py run [OUT] [ENV=VAL]   # stutter rig: the car along a fixed route at 144 km/h, every frame timed;
                                              # hitches with their texture / main-thread / game-thread cause (PERFORMANCE.md 21)
 python tools/clean.py [--apply] [--keep-days 7]   # delete test output in build/ (lists first; builds, saves, baselines kept)
-python tools/build.py --launcher             # the launcher (VCSLauncher(.exe) in the root; no disc, ~20 s the first time)
-python3 tools/build.py --install-deps        # Linux: the missing packages through pkexec (what the launcher's button runs)
+python tools/build.py --launcher             # the launcher (VCSLauncher.app in the root; no disc, ~20 s the first time)
+python3 tools/build.py --install-deps        # Apple's Command Line Tools (xcode-select --install: the launcher's button)
 python tools/build.py --recompile-if-needed  # recompile only when generated/ is stale (generated/recompile_stamp.json)
 python tools/doctor.py [--json]              # folder, compiler, disc, build state, the next step (the launcher reads --json)
 python tools/build_dir.py [check|set P|reset] # the build folder elsewhere (.vcs-build-dir, VCS_BUILD_DIR): tc.BUILD follows;
-                                             # the test tools keep writing to build\ in the source folder
-python tools/release.py [--ref vX | --worktree]   # the Windows release zip (build/dist); refuses game files. The number is
-                                             # VERSION (root; 0.3.0): bump it before tagging - the tag must match;
-                                             # the notes: docs/releases/<tag>.md (else GitHub generates them)
-python3 tools/release.py --platform linux [--worktree --allow-new-glibc]   # the Linux AppImage (CI builds it on
-                                             # Ubuntu 22.04 for glibc 2.35; a v* tag publishes zip + AppImage together)
-python3 tools/release.py --platform macos [--worktree]   # the macOS .dmg: the app next to an Applications link
-                                             # (tools/dmg.py writes the Finder layout; `dmg.py show X.dmg` prints it)
-python tools/deps.py list|fetch|check        # the libraries CMake downloads (SDL3, Dear ImGui; Linux: the Vulkan
-                                             # headers, volk, VMA; macOS: sse2neon); deps/ makes the build offline
+                                             # the test tools keep writing to build/ in the source folder
+python3 tools/release.py [--ref vX | --worktree]   # the release's .dmg (build/dist): the app next to an Applications
+                                             # link (tools/dmg.py writes the Finder layout; `dmg.py show X.dmg` prints
+                                             # it); refuses game files. The number is VERSION (root; 0.3.0): bump it
+                                             # before tagging - the tag must match; the notes: docs/releases/<tag>.md
+python tools/deps.py list|fetch|check        # the libraries CMake downloads (Dear ImGui, sse2neon, ...); deps/ makes
+                                             # the build offline
 python tools/recompile.py --compare DIR      # recompile and require generated/ee byte for byte DIR (a change to the
                                              # recompiler that must not change its output; a copy of generated/ee first)
 python tools/backup.py create|list|restore   # memory card backups (VCS_DATA_DIR honoured: test on copies)
-python tools/setup_vs.py status|install [--dry-run]   # Visual Studio Build Tools (+ clang) from Microsoft, elevated
-python tools/hlsl_dxbc.py ... [--check-fxc FXC]       # HLSL -> DXBC through Windows' d3dcompiler_47.dll (no Windows SDK)
-python tools/update.py check|apply [--zip F]  # a release folder to the newest GitHub release (not a clone)
-python tools/rip_disc.py list|rip E: OUT.iso  # a PS2 disc in a DVD drive to an .iso; report.py zips logs for bug reports
+python tools/update.py check|apply [--zip F]  # the launcher to the newest GitHub release (not a clone); report.py
+                                             # zips logs for bug reports
+python3 tools/latency.py [--fps 60 --vsync 1]  # input to screen on Metal (a window kept on top; PERFORMANCE.md 33)
 python tools/framerate_audit.py [--steps 15,30,60,100]   # behaviour per simulated second at forced time steps
 python tools/run.py 60 name                 # run 60 s with the window, log to build/run/name.log (0 s: until it exits; --hidden for tests)
 python tools/run.py 60 name --control       # + control channel for tools/gamectl.py
@@ -135,14 +129,13 @@ from the Sanny Builder Library, checked against the handler table - game-interna
 card copies to start from (never the user's live card): the test tools take `fortbaxter/`, else `user/` (a copy of the
 player's card; `rig.default_save`).
 
-- Test runs are **hidden** (the user's choice, 2026-10-24): no window, physical input ignored, sound on (the user
-  mutes the game in Windows); all launches go through `toolchain.test_window`; the rig passes `run.py --hidden`.
+- Test runs are **hidden** (the user's choice, 2026-10-24): no window, physical input ignored, sound on; all launches go through `toolchain.test_window`; the rig passes `run.py --hidden`.
   `VCS_TEST_VISIBLE=1` shows the window when asked. `run.py` on its own shows the window: the user starts the game
   with it too.
 - `VCS_DATA_DIR=<dir>` gives a run its own memory card / cache. **Never run tests against the user's
-  card** (`%LOCALAPPDATA%/VCSRecomp/mc0`) when they could write to it; copy it with
-  `robocopy /E /COPY:DAT /DCOPY:T` (keeps creation times, which the card order depends on).
-- `vcs.ini` next to `vcs.exe` holds the user's settings; environment overrides (`VCS_ASPECT=169`)
+  card** (`~/Library/Application Support/VCSRecomp/mc0`) when they could write to it; copy it with
+  `rig.copy_card` (the card's `.ps2x-order` files keep its directory order).
+- `vcs.ini` next to `vcs` holds the user's settings; environment overrides (`VCS_ASPECT=169`)
   apply to one run without touching it.
 - Rebuild costs: a change to `ps2_memory.h`, `gs_backend.h`, `ps2_hle_survey.h` or anything the
   generated code includes rebuilds everything (~6-10 min); runtime-only changes ~1 min; `src/` only
@@ -155,19 +148,14 @@ player's card; `rig.default_save`).
   which one it is. `pgo` / `lto` relink slower and are for measuring and releases. A PGO profile from older code still
   builds; retrain (`--opt pgo --train`, ~30 min) after large changes. Never edit sources while a build or the PGO
   pipeline is compiling them.
-- Windows compiler (DECISIONS.md 2026-11-03): llvm-mingw, the default (`toolchain.WINDOWS_TOOLCHAIN_DEFAULT`): clang +
-  lld + libc++, the GNU driver like Linux; pinned in `toolchain.LLVM_MINGW_DOWNLOADS`, downloaded into
-  `build/build-tools`; no Visual Studio, no Windows SDK. `VCS_TOOLCHAIN=msvc` builds with Visual Studio's clang-cl, kept
-  for comparison. Shaders come from `tools/hlsl_dxbc.py` either way (no fxc). Switching compilers sets the tree up from
-  scratch (`toolchain.drop_other_compiler`); compare the two in their own folders (`VCS_BUILD_DIR=build/msvc`). Code
-  that differs: `__MINGW32__` / CMake's `MINGW`; `_MSC_VER` means clang-cl only. libc++ on Windows has a slow
-  `steady_clock::now`, timed waits that spin their last millisecond and a CRITICAL_SECTION `recursive_mutex`: hot code
-  uses `ps2x::hostNow` / `waitUntil` / `waitFor` / `RecursiveMutex` (`runtime/ps2_host_std.h`, PERFORMANCE.md 29).
-- A successful build writes `iso=<disc>` into the `vcs.ini` next to `vcs.exe` when that file has none, so the exe
+- The compiler is Apple's clang from the Command Line Tools (`toolchain.macos_compiler_defines`, through xcrun);
+  Homebrew's LLVM is never taken. Builds must work with the Command Line Tools alone (no Xcode), even where Xcode is
+  installed. The deployment target is macOS 26 (`toolchain.MACOS_DEPLOYMENT_TARGET`).
+- A successful build writes `iso=<disc>` into the `vcs.ini` next to `vcs` when that file has none, so the game
   started on its own finds the disc.
 - The launcher (`launcher/`, docs/LAUNCHER.md) only runs `tools/`: build logic stays in Python, so a change to the
   pipeline is a change to the scripts. The tools print `@vcs {json}` event lines (`toolchain.event` / `stage` / `fail`
-  with a code) the launcher reads; keep them when changing a tool's output. `VCSLauncher.exe --screenshot F.png
+  with a code) the launcher reads; keep them when changing a tool's output. `VCSLauncher --screenshot F.png
   [--screen home|task|sheet:saves|gallery... --demo error --frames N --action build]` renders its window offscreen
   (tests, docs; `--screen gallery` shows every widget); `--hidden --quit-after S` runs the real loop unshown and prints
   its cost; `--self-test` is CI's check. The launcher's UI is immediate mode: never open a file dialog inside a frame
@@ -186,13 +174,12 @@ itself ("GTA Vice City Stories Launcher vX"), so the file has no heading. Follow
 - **Layout:** the first line is `**Full Changelog**: https://github.com/gothamor/gta-vcs-recomp/compare/vPREV...vNEW`.
   Sections are plain lines, not Markdown headings, each followed by bullets. The biggest change comes first as
   `New: <what it is>`. Then come sections named by topic (`The car camera`), then `Fixes`, then `Launcher` (or `Also`).
-  The last line is an `Updating:` paragraph: the Windows steps in the launcher, that saves aren't touched, extracting
-  into a new folder as the other way, and the Linux AppImage.
+  The last line is an `Updating:` paragraph: the steps in the launcher, that saves aren't touched, and the disk image
+  from the release page as the other way.
 - **Writing:** write for players, in plain words. Say what they see or do now, and what it was like before ("Before,
   it moved slowly and fought you."). Name settings in bold with where to find them ("the game's settings (F2) →
   Keyboard: **Car camera sensitivity**") and give their defaults. Put a GitHub issue at the end of its bullet as
-  `(#N)`. Prefix a bullet that only applies to one platform or one mission with its name (`Linux:`, `Farewell To
-  Arms:`). Never use function names, addresses, environment variables or internal file names.
+  `(#N)`. Prefix a bullet that only applies to one mission with its name (`Farewell To Arms:`). Never use function names, addresses, environment variables or internal file names.
 - **Be honest:** if a fix couldn't be reproduced here, say it's hoped to fix the problem. Tell updaters about costs:
   a full rebuild, a large download (with its size), or a feature they'll only see from the next update on.
 - **Before tagging:** bump `VERSION` to the tag's number, and commit the notes in the same commit. Never put `[skip ci]`
@@ -211,8 +198,8 @@ itself ("GTA Vice City Stories Launcher vX"), so the file has no heading. Follow
    chain it as a guest tail call (see `VCS_TEST_SAVE`).
 3. **Floating point**: no FP contraction in generated / VU code; VU maths rounds toward zero
    (`FE_TOWARDZERO` where reproducing it). Bit-exactness depends on both.
-4. **Never run `PS2X_GS=gpu`** (paraLLEl-GS) on the dev machine: it hangs the GTX 1080 Ti into a TDR
-   reset and blanks the user's screen. `hw` (D3D11) is vcs.exe's own default.
+4. **The GS renderers**: `hw` (Metal) is the game's default; `PS2X_GS=cpu` is the emulated reference. paraLLEl-GS
+   (`gpu`) went with the other platforms.
 5. **Patch scripts**: shell heredocs on this machine turn `\n` inside Python strings into real
    newlines and corrupt C++ string literals. Use the Edit tool, or write the script to a file first.
 6. **Scripts are Python 3, standard library only**, runnable from any shell; extend `tools/*.py`
@@ -251,16 +238,12 @@ itself ("GTA Vice City Stories Launcher vX"), so the file has no heading. Follow
 - `ninja: error: manifest 'build.ninja' still dirty after 100 tries`: files dated after the clock (a zip from another
   time zone); `build.py` sets them to now (`toolchain.fix_future_files`, docs/LAUNCHER.md).
 - A tool fails within a second, its log empty (a player's report, 2026-10-31): a crash before the first line - the log
-  now ends with the exit code (`0xC000001D` illegal instruction: a build for a newer CPU, `PS2X_CPU`; DECISIONS.md).
-- `[main] fatal exception: No mapping for the Unicode character exists in the target multi-byte code page`, or a path
-  full of `?`s: a non-ASCII folder seen through the ANSI code page - vcs.exe's UTF-8 manifest missing or ignored
-  (`src/vcs.manifest`, DECISIONS.md 2026-11-01).
+  now ends with how it ended (`killed by SIGILL`: a build for another CPU, `PS2X_CPU`; DECISIONS.md).
 - A save gone after saving (an empty slot file, or the whole save folder deleted): a card name the host could not
   store, or a failed card write - the game deletes its save folder after one (game-internals.md 10f). The card is
   zipped into `<data>/backups/auto-*.zip` before every change (`[MC] card backup` in the log).
-- `Could NOT find Python3` in configure.log: CMake left to find a Python of its own (a release's is in `python/`,
-  not on PATH); the build passes its own (`toolchain.python_defines`, DECISIONS.md 2026-11-05). A build that stops
-  with no log in a long folder (Quiver's): MAX_PATH while unpacking a tool (`toolchain.long_path`).
+- `Could NOT find Python3` in configure.log: CMake left to find a Python of its own; the build passes the one running
+  the tools (`toolchain.python_defines`, DECISIONS.md 2026-11-05).
 - Memory growing by gigabytes over hours of play (GitHub issue 115): a cache keyed by guest address with no bound - the
   game streams the same model in at another address, so such keys never stop coming. The RSL recordings were one
   (bounded since 2026-11-10, `VCS_RSL_RECORDINGS_MB`); `VCS_RSL_WORLD_LOG=1` prints what they hold, `tools/memcheck.py`

@@ -5,19 +5,16 @@
     python tools/doctor.py --json       the same as JSON (the launcher reads this)
     python tools/doctor.py --iso PATH   check that disc instead of the one the build would find
 
-Checks: the folder (where the game is built: write access, synced / network folders, path length, free space), the
-memory, the processor (which build it gets: AVX2, AVX or SSE4 - toolchain.cpu_level), the compiler (Windows: llvm-mingw, or that the build
-downloads it - with VCS_TOOLCHAIN=msvc Visual Studio with the C++ tools and its clang-cl; Linux: build.py --check-deps), git
-when the dependencies aren't bundled (deps/), the disc (tools/vcs_disc.py check), and the state of the build:
-whether generated/ is current (recompile.py's stamp) and whether build/vcs.exe matches the source (build/build_info.json,
-file times). "next" says what to do: disc, tools, build or play. Nothing here changes anything.
+Checks: the folder (where the game is built: write access, synced / network folders, free space), the memory, the
+processor (Apple Silicon - toolchain.cpu_level; an Intel Mac can't run this port), the compiler (Apple's Command Line
+Tools), git when the dependencies aren't bundled (deps/), the disc (tools/vcs_disc.py check), and the state of the
+build: whether generated/ is current (recompile.py's stamp) and whether build/vcs matches the source
+(build/build_info.json, file times). "next" says what to do: disc, tools, build or play. Nothing here changes anything.
 """
 import argparse
-import ctypes
 import json
 import os
 import shutil
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -28,14 +25,7 @@ GB = 1 << 30
 # 2026-10-30, docs/LAUNCHER.md). 3 GB leaves room for the recompile's second copy of generated/, the compiler's
 # temporary files and a PGO build.
 NEED_FREE = 3 * GB
-NEED_TOOLCHAIN = GB  # llvm-mingw unpacked in build/build-tools: 0.74 GB (20261020), downloaded by the first build
 NEED_RAM = 8 * GB  # a unity batch of generated code takes up to ~2 GB to compile, several run at once
-
-VS_COMPONENTS = {
-    "cpp": "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-    "clang": "Microsoft.VisualStudio.Component.VC.Llvm.Clang",
-    "cmake": "Microsoft.VisualStudio.Component.VC.CMake.Project",
-}
 
 
 def existing(path):
@@ -55,26 +45,17 @@ def place_warnings(path, what):
         warnings.append({"code": code, "message": message})
 
     low = os.path.abspath(path).lower()
-    for var in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
-        base = os.environ.get(var)
-        if base and low.startswith(base.lower().rstrip("\\") + "\\"):
-            warn("program_files", "%s is under Program Files, where programs can't write without admin rights: move it, "
-                                  "e.g. to C:\\Games\\VCS" % what)
-            break
-    synced = [os.environ.get(v) for v in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")]
-    if any(s and low.startswith(s.lower().rstrip("\\") + "\\") for s in synced) or any(
-            "\\" + name + "\\" in low + "\\" for name in ("onedrive", "dropbox", "google drive", "icloud drive", "icloudrive")):
-        warn("synced", "%s is synced to the cloud (OneDrive, Dropbox...): the build writes thousands of files and "
+    home = os.path.expanduser("~").lower()
+    synced = ("/library/mobile documents/", "/library/cloudstorage/", "/dropbox/", "/google drive/", "/onedrive")
+    if any(name in low + "/" for name in synced):
+        warn("synced", "%s is synced to the cloud (iCloud Drive, Dropbox...): the build writes thousands of files and "
                        "syncing slows it down or locks files mid-build" % what)
-    if low.startswith("\\\\"):
-        warn("network", "%s is on a network share: building there is very slow. Use a local drive" % what)
-    elif tc.IS_WINDOWS:
-        drive = os.path.splitdrive(low)[0] + "\\"
-        if ctypes.windll.kernel32.GetDriveTypeW(drive) == 4:  # DRIVE_REMOTE
-            warn("network", "%s is on a network drive: building there is very slow. Use a local drive" % what)
-    if tc.IS_WINDOWS and len(path) > 60:
-        warn("long_path", "%s's path is long (%d characters); some build files go deep below it and Windows limits "
-                          "paths to 260. A short one like D:\\VCS is safest" % (what, len(path)))
+    if low.startswith("/volumes/") and not low.startswith(home):
+        try:
+            if os.statvfs(existing(path)).f_flag & getattr(os, "ST_LOCAL", 0x1000) == 0:
+                warn("network", "%s is on a network volume: building there is very slow. Use a local drive" % what)
+        except OSError:
+            pass
     try:
         path.encode("ascii")
     except UnicodeEncodeError:
@@ -94,8 +75,7 @@ def check_folder():
         warnings += [w for w in place_warnings(build, "the build folder") if w["code"] != "long_path" or len(build) > 60]
     free = shutil.disk_usage(existing(build)).free
     built = os.path.isfile(tc.VCS_EXE)
-    need = NEED_FREE + (NEED_TOOLCHAIN if tc.IS_WINDOWS and tc.windows_toolchain() == "mingw" and
-                        not tc.llvm_mingw_bin(download=False) else 0)
+    need = NEED_FREE
     if free < (need // 4 if built else need):
         warnings.append({"code": "disk_space", "message": "%.1f GB free on the build folder's drive; a build needs "
                                                            "about %d GB" % (free / GB, round(need / GB))})
@@ -105,7 +85,7 @@ def check_folder():
     future = tc.future_files()
     if future:
         path, ahead = max(future, key=lambda f: f[1])
-        warnings.append({"code": "future_files", "message": "%d %s dated after the PC's clock (up to %.1f h, %s): the "
+        warnings.append({"code": "future_files", "message": "%d %s dated after the Mac's clock (up to %.1f h, %s): the "
                                                              "build sets them to now. Check the clock and time zone if "
                                                              "this keeps coming back" % (
                                                                  len(future), "file is" if len(future) == 1 else
@@ -115,15 +95,6 @@ def check_folder():
 
 
 def total_ram():
-    if tc.IS_WINDOWS:
-        class MemoryStatus(ctypes.Structure):
-            _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32), ("total", ctypes.c_uint64),
-                        ("avail", ctypes.c_uint64), ("page_total", ctypes.c_uint64), ("page_avail", ctypes.c_uint64),
-                        ("virt_total", ctypes.c_uint64), ("virt_avail", ctypes.c_uint64), ("ext", ctypes.c_uint64)]
-        status = MemoryStatus()
-        status.length = ctypes.sizeof(status)
-        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
-        return status.total
     try:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     except (ValueError, OSError, AttributeError):
@@ -131,122 +102,28 @@ def total_ram():
 
 
 def check_cpu():
-    """The processor and the build it gets (toolchain.cpu_level: the game is compiled for the PC that builds it). Not
-    ok only for a CPU without SSE4.2 (code cpu_unsupported); an older one is ok, its build just runs slower."""
+    """The processor: Apple Silicon (any M-series chip; the build targets the M1's baseline). An Intel Mac is not ok
+    (code cpu_unsupported)."""
     level = tc.cpu_level()
     name = tc.cpu_name()
     if level is None:
         return {"name": name, "level": "", "ok": False, "code": "cpu_unsupported",
-                "message": "%s has no SSE4.2: the game needs a processor from 2008 or later" % (name or "this processor")}
-    forced = bool(os.environ.get("VCS_CPU"))
-    message = "%s: built for %s" % (name or "processor", tc.CPU_TEXT[level]) + (" (VCS_CPU)" if forced else "")
-    if level == "SSE4" and not forced:  # the four-lane VU helpers need AVX (ps2_vu1_compiled.h): per lane here
-        message += "; the game runs slower than on a processor with AVX"
-    return {"name": name, "level": level, "ok": True, "code": "ok", "message": message}
-
-
-def vswhere():
-    return os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Microsoft Visual Studio",
-                        "Installer", "vswhere.exe")
-
-
-def _vswhere_json(*args):
-    try:
-        out = subprocess.run([vswhere(), "-products", "*", "-prerelease", "-format", "json", "-utf8"] + list(args),
-                             capture_output=True, timeout=60).stdout.decode("utf-8", "replace")
-        return json.loads(out or "[]")
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return []
-
-
-def vs_installs():
-    """Every Visual Studio / Build Tools install: [{path, name, version, components: {cpp, clang, cmake}}]. One query
-    per component (vswhere's -path ignores -requires)."""
-    if not os.path.isfile(vswhere()):
-        return []
-    having = {key: {os.path.normcase(i.get("installationPath", "")) for i in _vswhere_json("-requires", component)}
-              for key, component in VS_COMPONENTS.items()}
-    result = []
-    for inst in _vswhere_json():
-        path = inst.get("installationPath", "")
-        result.append({"path": path, "name": inst.get("displayName", ""), "version": inst.get("installationVersion", ""),
-                       "components": {key: os.path.normcase(path) in paths for key, paths in having.items()}})
-    return result
+                "message": "%s is an Intel processor: this port is for Apple Silicon Macs (M1 or newer)" % (
+                    name or "this processor")}
+    return {"name": name, "level": level, "ok": True, "code": "ok",
+            "message": "%s: built for %s" % (name or "processor", tc.CPU_TEXT[level])}
 
 
 def check_compiler():
-    """Windows: the Visual Studio the build would use and what it lacks (code: ok, no_vs, no_cpp_tools, no_clang,
-    old_clang; CMake / Ninja: found or downloaded by the build) - with VCS_TOOLCHAIN=mingw llvm-mingw instead (always
-    ok: the build downloads it when it isn't there yet). Linux: build.py --check-deps."""
-    if tc.IS_WINDOWS and tc.windows_toolchain() == "mingw":
-        return check_llvm_mingw()
-    if tc.IS_MACOS:  # Apple's Command Line Tools: clang, ld64, make, git, python3
-        missing = tc.macos_missing()
-        if not missing:
-            clang = tc.xcrun_find("clang")
-            return {"ok": True, "code": "ok", "toolchain": "apple",
-                    "message": "Apple clang %d (%s)" % (tc.clang_version(clang), tc.macos_developer_dir())}
-        return {"ok": False, "code": "no_clt", "toolchain": "apple", "missing": [label for label, _ in missing],
-                "command": " ".join(tc.CLT_INSTALL), "message": missing[0][0] + " not installed"}
-    if not tc.IS_WINDOWS:
-        missing = tc.linux_missing(tc.build_env(), quiet=True)
-        if not missing:
-            return {"ok": True, "code": "ok", "message": "clang and every package the build needs"}
-        packages = [p for _, p in missing]
-        return {"ok": False, "code": "missing_packages", "missing": [label for label, _ in missing],
-                "packages": packages, "command": " ".join(tc.linux_packages_command(missing)),
-                "llvm_repo": tc.apt_llvm_repo(missing) or "",
-                "message": "%d package%s missing: %s" % (len(missing), "" if len(missing) == 1 else "s",
-                                                          ", ".join(label for label, _ in missing))}
-    installs = vs_installs()
-    result = {"toolchain": "msvc", "installs": installs, "installer": os.path.join(os.path.dirname(vswhere()), "setup.exe")}
-    with_cpp = [i for i in installs if i["components"]["cpp"]]
-    if not installs:
-        return dict(result, ok=False, code="no_vs", message="Visual Studio or its Build Tools aren't installed")
-    if not with_cpp:
-        return dict(result, ok=False, code="no_cpp_tools", vs=installs[0],
-                    message="%s is installed without the C++ tools (\"Desktop development with C++\")" % installs[0]["name"])
-    # the newest with the C++ tools is the one toolchain.build_env picks (vswhere -latest -requires VC.Tools)
-    vs = sorted(with_cpp, key=lambda i: [int(x) for x in i["version"].split(".") if x.isdigit()])[-1]
-    result["vs"] = vs
-    # the clang-cl the build takes: scoop's LLVM when installed (toolchain.build_env puts it first), else Visual Studio's
-    # C++ Clang tools, else one on PATH
-    front, _ = tc._scoop_paths()
-    clang = (shutil.which("clang-cl", path=os.pathsep.join(front)) if front else None) or next(
-        (p for p in [os.path.join(vs["path"], "VC", "Tools", "Llvm", "x64", "bin", "clang-cl.exe")] if os.path.isfile(p)),
-        None) or shutil.which("clang-cl")
-    if not clang:
-        return dict(result, ok=False, code="no_clang", message="%s has no \"C++ Clang tools for Windows\"" % vs["name"])
-    version = tc.clang_version(clang)
-    result["clang"] = version
-    result["clang_path"] = clang
-    if version < tc.MIN_CLANG:
-        return dict(result, ok=False, code="old_clang", message="its clang-cl is version %d; %d or newer is needed: "
-                                                                "update Visual Studio" % (version, tc.MIN_CLANG))
-    # CMake / Ninja never stop a build: the build downloads them when none here is new enough (toolchain.build_tools)
-    tools = tc.build_tools(dict(os.environ), download=False)
-    result["cmake"], result["ninja"] = tools["cmake"] or "", tools["ninja"] or ""
-    missing = [title for title in ("CMake", "Ninja") if not tools[title.lower()]]
-    return dict(result, ok=True, code="ok", message="%s %s, clang-cl %d%s" % (
-        vs["name"], vs["version"], version, "; the build downloads " + " and ".join(missing) if missing else ""))
-
-
-def check_llvm_mingw():
-    """The compiler a Windows build uses (toolchain.llvm_mingw_bin): there, or downloaded by the first build. Nothing is
-    fetched here."""
-    bin_dir = tc.llvm_mingw_bin(download=False)
-    tools = tc.build_tools(dict(os.environ), download=False)
-    missing = [title for title in ("CMake", "Ninja") if not tools[title.lower()]]
-    result = {"toolchain": "mingw", "cmake": tools["cmake"] or "", "ninja": tools["ninja"] or ""}
-    if bin_dir:
-        version = tc.clang_version(os.path.join(bin_dir, "clang.exe"))
-        result.update(clang=version, clang_path=os.path.join(bin_dir, "clang.exe"))
-        text = "llvm-mingw, clang %d" % version
-    else:
-        missing.insert(0, "llvm-mingw (clang, ~190 MB)")
-        text = "nothing to install"
-    return dict(result, ok=True, code="ok", download=missing,
-                message=text + ("; the build downloads " + " and ".join(missing) if missing else ""))
+    """Apple's Command Line Tools (clang, ld64, make, git, python3): installed, or what is missing and the command
+    that installs them (code no_clt). CMake / Ninja never stop a build: it downloads them when none is found."""
+    missing = tc.macos_missing()
+    if not missing:
+        clang = tc.xcrun_find("clang")
+        return {"ok": True, "code": "ok", "toolchain": "apple",
+                "message": "Apple clang %d (%s)" % (tc.clang_version(clang), tc.macos_developer_dir())}
+    return {"ok": False, "code": "no_clt", "toolchain": "apple", "missing": [label for label, _ in missing],
+            "command": " ".join(tc.CLT_INSTALL), "message": missing[0][0] + " not installed"}
 
 
 def check_downloads():
@@ -278,7 +155,7 @@ def _quiet_find_iso():
 
 
 # what the game's build depends on, besides generated/ (recompile.py's stamp covers that): newer files here than
-# build/vcs.exe mean a build is due. Only these folders, so the check stays fast.
+# build/vcs mean a build is due. Only these folders, so the check stays fast.
 BUILD_INPUTS = ["src", "third_party/PS2Recomp/ps2xRuntime", "third_party/PS2Recomp/ps2xIOP", "CMakeLists.txt"]
 
 
@@ -325,10 +202,10 @@ def check_build(cpu_level=None):
             stamp = recompile.read_stamp() or {}
             if info.get("generated_inputs") != stamp.get("inputs", ""):
                 reasons.append("the generated code changed since the last build")
-        # built before build_info said (AVX2 then), or on / for another PC: a game for a newer CPU stops at once
-        built_for = (info or {}).get("cpu") or "AVX2"
+        # built for another processor (a build folder from elsewhere)
+        built_for = (info or {}).get("cpu") or "ARM64"
         if cpu_level and built_for != cpu_level:
-            reasons.append("the game was built for %s processors; this PC's is %s" % (
+            reasons.append("the game was built for %s processors; this Mac's is %s" % (
                 tc.CPU_TEXT.get(built_for, built_for), tc.CPU_TEXT.get(cpu_level, cpu_level)))
         newest, which = newest_input()
         if newest > os.path.getmtime(exe) + 2:
@@ -338,9 +215,7 @@ def check_build(cpu_level=None):
 
 
 def run(given_iso):
-    report = {"root": tc.ROOT, "python": {"version": sys.version.split()[0], "path": sys.executable,
-                                          "bundled": os.path.normcase(sys.executable).startswith(
-                                              os.path.normcase(os.path.join(tc.ROOT, "python")))}}
+    report = {"root": tc.ROOT, "python": {"version": sys.version.split()[0], "path": sys.executable, "bundled": False}}
     report["folder"] = check_folder()
     ram = total_ram()
     report["memory"] = {"bytes": ram, "ok": ram == 0 or ram >= NEED_RAM - GB // 2,
@@ -384,9 +259,8 @@ def show(report):
     line(build["current"], "game", "built and current (%s)" % (build["info"] or {}).get("opt", "?") if build["current"]
          else "; ".join(build["reasons"]))
     advice = {"cpu": "this processor can't run the game",
-              "disc": "choose your disc: python tools/build.py --recompile \"path\\to\\your.iso\" (or the launcher)",
-              "tools": "install what's missing above" + (" (the launcher can install Visual Studio's Build Tools: "
-                                                         "python tools/setup_vs.py)" if tc.IS_WINDOWS and tc.windows_toolchain() == "msvc" else ""),
+              "disc": "choose your disc: python3 tools/build.py --recompile \"path/to/your.iso\" (or the launcher)",
+              "tools": "install what's missing above: " + " ".join(tc.CLT_INSTALL),
               "build": "python tools/build.py --recompile-if-needed",
               "play": "start %s (or the launcher)" % tc.show(tc.VCS_EXE)}
     print("next: " + advice[report["next"]])

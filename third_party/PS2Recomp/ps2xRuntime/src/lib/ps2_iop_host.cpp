@@ -17,9 +17,7 @@
 #include <limits>
 #include <utility>
 
-#if !defined(_WIN32)
 #include <sys/types.h>
-#endif
 
 PS2IopHostAdapter::CallScope::CallScope(PS2IopHostAdapter &owner, R5900Context *context, uint8_t *rdram)
     : m_lock(owner.m_callMutex),
@@ -345,11 +343,7 @@ uint64_t PS2IopHostAdapter::openHostFile(std::string_view path)
     }
 
     const std::filesystem::path hostPath{std::string(path)};
-#if defined(_WIN32)
-    std::FILE *stream = ::_wfopen(hostPath.c_str(), L"rb");
-#else
     std::FILE *stream = std::fopen(hostPath.string().c_str(), "rb");
-#endif
     if (!stream)
     {
         return 0u;
@@ -416,13 +410,8 @@ bool PS2IopHostAdapter::readHostFile(uint64_t handle,
         return false;
     }
 
-#if defined(_WIN32)
-    if (offset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) ||
-        _fseeki64(it->second.stream, static_cast<int64_t>(offset), SEEK_SET) != 0)
-#else
     if (offset > static_cast<uint64_t>(std::numeric_limits<off_t>::max()) ||
         fseeko(it->second.stream, static_cast<off_t>(offset), SEEK_SET) != 0)
-#endif
     {
         return false;
     }

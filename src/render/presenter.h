@@ -23,11 +23,10 @@ namespace present
         bool linear = false; // bilinear filtering when scaled
     };
 
-    // The renderer (RHI backend) to start with: VCS_RHI=d3d11|vulkan|null for one run, else the Graphics > Renderer
+    // The renderer (RHI backend) to start with: VCS_RHI=metal|null for one run, else the Graphics > Renderer
     // setting (setBackend, before init), else rhi::defaultBackend(). One the build lacks falls back to the default.
     void setBackend(int backend); // rhi::Backend
     int backend();                // rhi::Backend init uses (or used)
-    bool backendNeedsVulkanWindow(); // platform::WindowDesc::vulkan
     // The graphics card on a PC with more than one (Graphics > Graphics card; before init): an rhi::Gpu id.
     void setGpu(int id);
 

@@ -19,9 +19,6 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#if defined(__AVX__)
-#include <immintrin.h>
-#endif
 
 enum class Vu1CompiledResult : uint8_t // (declared in ps2_vu1.h, with Vu1CompiledFn)
 {
@@ -68,11 +65,7 @@ void vu1RegisterCompiledPieces(const Vu1CompiledPiece *pieces, size_t count);
 
 // The VU float rules of the fast path, shared by the interpreter (execUpperFast) and the compiled code. Forced
 // inline: the generated functions are huge and the compiler's own inlining gave up on them (a call per operand).
-#if defined(_MSC_VER)
-#define VU1_FORCEINLINE __forceinline
-#else
 #define VU1_FORCEINLINE inline __attribute__((always_inline))
-#endif
 namespace vu1fast
 {
     // = VU1Interpreter::normalizeOperand: denormals -> signed zero, Inf / NaN -> signed max
@@ -154,11 +147,6 @@ namespace vu1fast
     template <unsigned Lanes>
     VU1_FORCEINLINE unsigned lanesAfter(const uint64_t *ready, uint64_t cycle)
     {
-#if defined(__AVX2__)
-        const __m256i late = _mm256_cmpgt_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(ready)),
-                                                _mm256_set1_epi64x(static_cast<int64_t>(cycle)));
-        return static_cast<unsigned>(_mm256_movemask_pd(_mm256_castsi256_pd(late))) & Lanes;
-#else
         unsigned late = 0u;
         for (unsigned component = 0; component < 4u; ++component)
         {
@@ -166,30 +154,16 @@ namespace vu1fast
                 late |= 1u << component;
         }
         return late;
-#endif
     }
 
     template <unsigned Lanes>
     VU1_FORCEINLINE void markReady(uint64_t *ready, uint64_t value)
     {
-#if defined(__AVX2__)
-        const __m256i marked = _mm256_set1_epi64x(static_cast<int64_t>(value));
-        if constexpr (Lanes == 0xFu)
-            _mm256_storeu_si256(reinterpret_cast<__m256i *>(ready), marked);
-        else
-        {
-            constexpr int dwords = ((Lanes & 1u) ? 0x03 : 0) | ((Lanes & 2u) ? 0x0C : 0) |
-                                   ((Lanes & 4u) ? 0x30 : 0) | ((Lanes & 8u) ? 0xC0 : 0);
-            const __m256i old = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(ready));
-            _mm256_storeu_si256(reinterpret_cast<__m256i *>(ready), _mm256_blend_epi32(old, marked, dwords));
-        }
-#else
         for (unsigned component = 0; component < 4u; ++component)
         {
             if ((Lanes & (1u << component)) != 0u)
                 ready[component] = value;
         }
-#endif
     }
 
     // CLIP's flags (x+ x- y+ y- z+ z-) for vs against |vt.w|, exactly as VU1Interpreter::execUpper computes them
@@ -232,113 +206,6 @@ namespace vu1fast
 // 256-bit pd - so an AVX build keeps the vector path; only an SSE4 build takes the per-lane one.
 namespace vu1v
 {
-#if defined(__AVX__)
-    using V = __m128;
-    using VI = __m128i;
-
-    VU1_FORCEINLINE V load(const float *p) { return _mm_loadu_ps(p); }
-    VU1_FORCEINLINE V loadBytes(const uint8_t *p) { return _mm_loadu_ps(reinterpret_cast<const float *>(p)); }
-    VU1_FORCEINLINE V splat(float value) { return _mm_set1_ps(value); }
-    VU1_FORCEINLINE V add(V a, V b) { return _mm_add_ps(a, b); }
-    VU1_FORCEINLINE V sub(V a, V b) { return _mm_sub_ps(a, b); }
-    VU1_FORCEINLINE V mul(V a, V b) { return _mm_mul_ps(a, b); }
-    // (a > b) ? a : b and (a < b) ? a : b per lane — MAXPS / MINPS return the second operand when equal (no NaN
-    // reaches them: operands are clamped)
-    VU1_FORCEINLINE V max(V a, V b) { return _mm_max_ps(a, b); }
-    VU1_FORCEINLINE V min(V a, V b) { return _mm_min_ps(a, b); }
-
-    // = vu1fast::operand per lane: denormals -> signed zero, Inf / NaN -> signed max
-    VU1_FORCEINLINE V operand(V value)
-    {
-        const __m128i bits = _mm_castps_si128(value);
-        const __m128i exponentMask = _mm_set1_epi32(0x7F800000);
-        const __m128i exponent = _mm_and_si128(bits, exponentMask);
-        const __m128i sign = _mm_and_si128(bits, _mm_set1_epi32(static_cast<int>(0x80000000u)));
-        __m128i out = _mm_blendv_epi8(bits, sign, _mm_cmpeq_epi32(exponent, _mm_setzero_si128()));
-        out = _mm_blendv_epi8(out, _mm_or_si128(sign, _mm_set1_epi32(0x7F7FFFFF)), _mm_cmpeq_epi32(exponent, exponentMask));
-        return _mm_castsi128_ps(out);
-    }
-
-    VU1_FORCEINLINE V abs(V value) { return _mm_andnot_ps(_mm_set1_ps(-0.0f), value); }
-
-    // acc ± a·b = vu1fast::exactResult(c ± a * b, (double)c ± (double)a * (double)b) per written lane: the float
-    // result unless the exact one is zero / below the smallest normal / above the largest float, which take the
-    // scalar rule (rare)
-    // First a test in float lanes: a result in [2^-100, 2^126] with |fl(a * b)| <= 2^20 |result| has its exact value
-    // within ~7% of it (the float result is off by at most 2^-24 of |c ± fl(a·b)| plus 2^-24 of |a·b|), so the exact
-    // value is in [FLT_MIN, FLT_MAX] and not zero — the double test below would keep the float result too. Only the
-    // other lanes need the double test (a standalone check against the double-only version: 12 billion lane results
-    // from random and edge-case operands — near zero, the bottom and the top of the range, zero operands — 0 differences).
-    template <unsigned Dest, bool Subtract>
-    VU1_FORCEINLINE V fused(V c, V a, V b)
-    {
-        const V floatProduct = _mm_mul_ps(a, b);
-        const V value = Subtract ? _mm_sub_ps(c, floatProduct) : _mm_add_ps(c, floatProduct);
-        {
-            const V sign = _mm_set1_ps(-0.0f);
-            const V magnitude = _mm_andnot_ps(sign, value);
-            const V inRange = _mm_and_ps(_mm_and_ps(_mm_cmp_ps(magnitude, _mm_set1_ps(0x1p-100f), _CMP_GE_OQ),
-                                                    _mm_cmp_ps(magnitude, _mm_set1_ps(0x1p126f), _CMP_LE_OQ)),
-                                         _mm_cmp_ps(_mm_andnot_ps(sign, floatProduct),
-                                                    _mm_mul_ps(magnitude, _mm_set1_ps(0x1p20f)), _CMP_LE_OQ));
-            // a zero operand (common: matrix entries, w = 0): the product is an exact signed zero, so the exact sum is
-            // c (clean: normal or zero) or a signed zero by the same IEEE rules as the float sum — the float result too
-            const V zeroOperand = _mm_or_ps(_mm_cmp_ps(a, _mm_setzero_ps(), _CMP_EQ_OQ), _mm_cmp_ps(b, _mm_setzero_ps(), _CMP_EQ_OQ));
-            if ((~static_cast<unsigned>(_mm_movemask_ps(_mm_or_ps(inRange, zeroOperand))) & Dest) == 0u)
-                return value;
-        }
-        const __m256d product = _mm256_mul_pd(_mm256_cvtps_pd(a), _mm256_cvtps_pd(b));
-        const __m256d exact = Subtract ? _mm256_sub_pd(_mm256_cvtps_pd(c), product)
-                                       : _mm256_add_pd(_mm256_cvtps_pd(c), product);
-        const __m256d magnitude = _mm256_andnot_pd(_mm256_set1_pd(-0.0), exact);
-        const __m256d special = _mm256_or_pd(
-            _mm256_cmp_pd(magnitude, _mm256_set1_pd(static_cast<double>(std::numeric_limits<float>::min())), _CMP_LT_OQ),
-            _mm256_cmp_pd(magnitude, _mm256_set1_pd(static_cast<double>(std::numeric_limits<float>::max())), _CMP_GT_OQ));
-        const unsigned lanes = static_cast<unsigned>(_mm256_movemask_pd(special)) & Dest;
-        if (lanes == 0u)
-            return value;
-        alignas(16) float values[4];
-        alignas(32) double exacts[4];
-        _mm_store_ps(values, value);
-        _mm256_store_pd(exacts, exact);
-        for (unsigned component = 0; component < 4u; ++component)
-        {
-            if ((lanes & (1u << component)) != 0u)
-                values[component] = vu1fast::exactResult(values[component], exacts[component]);
-        }
-        return _mm_load_ps(values);
-    }
-
-    // = vu1fast::floatToInt(value, scale) per lane: (double)value * scale, clamped to int32, truncated
-    VU1_FORCEINLINE V floatToInt(V value, float scale)
-    {
-        __m256d scaled = _mm256_mul_pd(_mm256_cvtps_pd(value), _mm256_set1_pd(static_cast<double>(scale)));
-        scaled = _mm256_min_pd(_mm256_max_pd(scaled, _mm256_set1_pd(static_cast<double>(std::numeric_limits<int32_t>::min()))),
-                               _mm256_set1_pd(static_cast<double>(std::numeric_limits<int32_t>::max())));
-        return _mm_castsi128_ps(_mm256_cvttpd_epi32(scaled));
-    }
-
-    // static_cast<float>(int32 lane bits) / divisor (ITOF4 / 12 / 15; ITOF0 = intToFloat(v))
-    VU1_FORCEINLINE V intToFloat(V bits) { return _mm_cvtepi32_ps(_mm_castps_si128(bits)); }
-    VU1_FORCEINLINE V intToFloat(V bits, float divisor) { return _mm_div_ps(_mm_cvtepi32_ps(_mm_castps_si128(bits)), _mm_set1_ps(divisor)); }
-
-    // MR32: (y, z, w, x)
-    VU1_FORCEINLINE V rotate(V value) { return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 3, 2, 1)); }
-    // (x, y, z, w) -> (y, z, x, w) and (z, x, y, w): the cross product's operands (OPMULA / OPMSUB)
-    VU1_FORCEINLINE V yzx(V value) { return _mm_shuffle_ps(value, value, _MM_SHUFFLE(3, 0, 2, 1)); }
-    VU1_FORCEINLINE V zxy(V value) { return _mm_shuffle_ps(value, value, _MM_SHUFFLE(3, 1, 0, 2)); }
-    // an integer's bits in every lane (MFIR)
-    VU1_FORCEINLINE V splatBits(int32_t bits) { return _mm_castsi128_ps(_mm_set1_epi32(bits)); }
-
-    template <unsigned Dest>
-    VU1_FORCEINLINE void store(float *p, V value)
-    {
-        if constexpr (Dest == 0xFu)
-            _mm_storeu_ps(p, value);
-        else
-            _mm_storeu_ps(p, _mm_blend_ps(_mm_loadu_ps(p), value, static_cast<int>(Dest)));
-    }
-#else
     struct V
     {
         float f[4];
@@ -415,7 +282,6 @@ namespace vu1v
                 p[k] = value.f[k];
         }
     }
-#endif
 }
 
 // The compiled code's access to the interpreter (a friend of VU1Interpreter). The generated functions take

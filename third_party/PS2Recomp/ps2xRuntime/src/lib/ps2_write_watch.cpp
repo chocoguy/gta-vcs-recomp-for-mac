@@ -14,22 +14,6 @@
 #include <vector>
 #include "runtime/ps2_host_std.h"
 
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#elif defined(__linux__)
-#include <fcntl.h>
-#include <linux/fs.h>
-#include <linux/userfaultfd.h>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-#if defined(PAGEMAP_SCAN) && defined(UFFD_FEATURE_WP_ASYNC) && defined(UFFD_USER_MODE_ONLY)
-#define PS2X_LINUX_WRITE_WATCH 1
-#endif
-#endif
 
 namespace ps2writewatch
 {
@@ -165,36 +149,16 @@ namespace ps2writewatch
         bool wanted()
         {
             const char *e = std::getenv("PS2X_WRITE_WATCH");
-#if defined(_WIN32)
-            return !(e && e[0] == '0');
-#else
             // Linux: opt-in (PS2X_WRITE_WATCH=1). The first write to a page after each fold is a page fault there (~220 a
             // frame, on the game thread) where Windows reads dirty bits: measured, the render worker saved 0.3-0.5 ms and
             // the game thread paid 0.4-0.65 ms - no gain (docs/PERFORMANCE.md 20)
             return e && e[0] == '1';
-#endif
         }
     }
 
     uint8_t *allocate(size_t bytes)
     {
-#if defined(_WIN32)
-        if (wanted() && !g_base)
-        {
-            void *p = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
-            if (p)
-            {
-                g_base = static_cast<uint8_t *>(p);
-                g_bytes = bytes;
-                g_generation.assign((bytes + kPageSize - 1u) >> kPageShift, 1u);
-                publishGenerations();
-                g_written.resize(g_generation.size());
-                ResetWriteWatch(p, bytes); // committed memory is zero: nothing written yet
-                return g_base;
-            }
-            std::fprintf(stderr, "[write-watch] VirtualAlloc with MEM_WRITE_WATCH failed (%lu): not watched\n", GetLastError());
-        }
-#elif defined(PS2X_LINUX_WRITE_WATCH)
+#if   defined(PS2X_LINUX_WRITE_WATCH)
         if (wanted() && !g_base)
         {
             std::string why;
@@ -219,17 +183,7 @@ namespace ps2writewatch
     {
         if (!ram)
             return;
-#if defined(_WIN32)
-        if (ram == g_base)
-        {
-            VirtualFree(ram, 0, MEM_RELEASE);
-            g_base = nullptr;
-            g_bytes = 0;
-            g_generation.clear();
-            publishGenerations();
-            return;
-        }
-#elif defined(PS2X_LINUX_WRITE_WATCH)
+#if   defined(PS2X_LINUX_WRITE_WATCH)
         if (ram == g_mapped)
         {
             closeLinux();
@@ -249,23 +203,7 @@ namespace ps2writewatch
 
     uint32_t fold()
     {
-#if defined(_WIN32)
-        if (!g_base)
-            return 0u;
-        const auto start = ps2x::hostNow();
-        ULONG_PTR count = static_cast<ULONG_PTR>(g_written.size());
-        DWORD granularity = 0;
-        if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, g_base, g_bytes, g_written.data(), &count, &granularity) != 0)
-            return 0u;
-        for (ULONG_PTR i = 0; i < count; ++i)
-        {
-            const size_t page = static_cast<size_t>(static_cast<uint8_t *>(g_written[i]) - g_base) >> kPageShift;
-            if (page < g_generation.size())
-                ++g_generation[page];
-        }
-        noteFold(count, start);
-        return static_cast<uint32_t>(count);
-#elif defined(PS2X_LINUX_WRITE_WATCH)
+#if   defined(PS2X_LINUX_WRITE_WATCH)
         if (!g_base)
             return 0u;
         const auto start = ps2x::hostNow();

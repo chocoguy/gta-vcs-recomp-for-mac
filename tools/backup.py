@@ -6,9 +6,9 @@
     python tools/backup.py restore NAME           the card replaced by a backup (the card as it is goes into a backup
                                                   first); refused while the game runs unless --force
 
-<data> is VCS_DATA_DIR or the game's own folder (%LOCALAPPDATA%\\VCSRecomp, ~/.local/share/VCSRecomp). The card's
-order matters to the game (docs/game-internals.md 10c): each save folder's `.ps2x-order` file is backed up with it,
-and a restore puts back every file's modification and (Windows) creation time, in the original creation order.
+<data> is VCS_DATA_DIR or the game's own folder (~/Library/Application Support/VCSRecomp). The card's order matters
+to the game (docs/game-internals.md 10c): each save folder's `.ps2x-order` file is backed up with it, and a restore
+puts back every file's modification time, in the original creation order.
 """
 import argparse
 import datetime
@@ -30,10 +30,8 @@ MANIFEST = "backup.json"
 def data_dir():
     if os.environ.get("VCS_DATA_DIR"):
         return os.environ["VCS_DATA_DIR"]
-    if tc.IS_WINDOWS:
-        return os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "VCSRecomp")
-    xdg = os.environ.get("XDG_DATA_HOME", "")
-    return os.path.join(xdg if xdg.startswith("/") else os.path.expanduser("~/.local/share"), "VCSRecomp")
+    # the game's own folder on macOS (src/main.cpp): before 2026-12-08 this read Linux's ~/.local/share on a Mac
+    return os.path.join(os.path.expanduser("~/Library/Application Support"), "VCSRecomp")
 
 
 def backups_dir():
@@ -42,7 +40,7 @@ def backups_dir():
 
 def creation_time(path):
     st = os.stat(path)
-    return getattr(st, "st_birthtime", st.st_ctime if tc.IS_WINDOWS else st.st_mtime)
+    return getattr(st, "st_birthtime", st.st_mtime)
 
 
 def card_entries():
@@ -115,33 +113,13 @@ def listing():
 
 
 def game_running():
-    if not tc.IS_WINDOWS:
-        return subprocess.run(["pgrep", "-x", "vcs"], capture_output=True).returncode == 0
-    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq vcs.exe", "/NH"], capture_output=True, text=True).stdout
-    return "vcs.exe" in out.lower()
+    return subprocess.run(["pgrep", "-x", "vcs"], capture_output=True).returncode == 0
 
 
 def set_times(path, ctime, mtime, is_dir):
     os.utime(path, (mtime, mtime))
-    if not tc.IS_WINDOWS:
-        return  # Linux has no way to set a birth time; the order files carry the order
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateFileW.restype = wintypes.HANDLE
-    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
-                                wintypes.DWORD, wintypes.HANDLE]
-    handle = k32.CreateFileW(path, 0x100, 0x7, None, 3, 0x02000000 if is_dir else 0x80, None)  # FILE_WRITE_ATTRIBUTES
-    if handle in (None, wintypes.HANDLE(-1).value):
-        return
-
-    def filetime(t):
-        v = int(t * 10_000_000) + 116444736000000000
-        return wintypes.FILETIME(v & 0xFFFFFFFF, v >> 32)
-
-    c, m = filetime(ctime), filetime(mtime)
-    k32.SetFileTime(handle, ctypes.byref(c), None, ctypes.byref(m))
-    k32.CloseHandle(handle)
+    # no birth time is set here: the cards' order file (.ps2x-order) carries their directory order
+    del ctime, is_dir
 
 
 def restore(name, force=False):

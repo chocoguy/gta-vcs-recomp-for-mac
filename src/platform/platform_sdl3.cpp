@@ -3,8 +3,6 @@
 #include "platform/deflate.h"
 
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_vulkan.h>
-#if defined(__APPLE__)
 #include <SDL3/SDL_metal.h>
 namespace platform
 {
@@ -13,7 +11,6 @@ namespace platform
         SDL_MetalView g_metalView = nullptr; // the Metal renderer's view and layer (metalLayer)
     }
 }
-#endif
 
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -382,11 +379,9 @@ namespace platform
             std::fprintf(stderr, "[platform] no audio: %s\n", SDL_GetError());
 
         // created hidden, placed, then shown: no flash at the default place
-        SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | (desc.vulkan ? SDL_WINDOW_VULKAN : 0);
-#if defined(__APPLE__)
+        SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
         // macOS: Metal (metalLayer), and the Retina screen's own pixels (the window's size stays in points)
         flags |= SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-#endif
         g_window = SDL_CreateWindow(desc.title, desc.width, desc.height, flags);
         if (!g_window)
         {
@@ -450,11 +445,9 @@ namespace platform
         if (g_gamepad)
             SDL_CloseGamepad(g_gamepad);
         g_gamepad = nullptr;
-#if defined(__APPLE__)
         if (g_metalView)
             SDL_Metal_DestroyView(g_metalView);
         g_metalView = nullptr;
-#endif
         if (g_window)
             SDL_DestroyWindow(g_window);
         g_window = nullptr;
@@ -463,20 +456,8 @@ namespace platform
 
     bool ready() { return g_window != nullptr; }
 
-    void *nativeWindow()
-    {
-        if (!g_window)
-            return nullptr;
-#if defined(_WIN32)
-        return SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
-#else
-        return nullptr;
-#endif
-    }
-
     bool windowHidden() { return g_hiddenWindow; }
 
-#if defined(__APPLE__)
     void *metalLayer()
     {
         if (!g_window)
@@ -489,32 +470,6 @@ namespace platform
             return nullptr;
         }
         return SDL_Metal_GetLayer(g_metalView);
-    }
-#else
-    void *metalLayer() { return nullptr; }
-#endif
-
-    const char *const *vulkanInstanceExtensions(uint32_t *count)
-    {
-        Uint32 n = 0;
-        const char *const *names = SDL_Vulkan_GetInstanceExtensions(&n);
-        if (count)
-            *count = names ? n : 0;
-        if (!names)
-            std::fprintf(stderr, "[platform] SDL_Vulkan_GetInstanceExtensions: %s\n", SDL_GetError());
-        return names;
-    }
-
-    bool vulkanCreateSurface(void *instance, uint64_t *surface)
-    {
-        VkSurfaceKHR made{};
-        if (!g_window || !SDL_Vulkan_CreateSurface(g_window, static_cast<VkInstance>(instance), nullptr, &made))
-        {
-            std::fprintf(stderr, "[platform] SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
-            return false;
-        }
-        *surface = reinterpret_cast<uint64_t>(made);
-        return true;
     }
 
     namespace

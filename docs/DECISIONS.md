@@ -1571,3 +1571,27 @@ volk and VMA, on macOS sse2neon). Each replacement was checked against the libra
   / F3 menus; only with a redesign), the Vulkan headers (the API itself), sse2neon (bit-exact SSE on ARM).
 - Cost: ~3,000 lines to keep (most of it the instruction tables), and a recompile prompt once for players (the
   recompiler changed; its output did not, so nothing of the game is rebuilt).
+
+## 2026-12-08 - An Apple Silicon-only fork (the user's decisions)
+
+This repository becomes a port for Apple Silicon Macs only, a hard fork of the Windows / Linux / macOS project (no more
+merges from it). Why: on the user's Mac the game had a felt input delay and a mouse camera that behaved like a PS2
+stick, and they want no other platform's code in the way of fixing those. Measured first (PERFORMANCE.md 33), not
+guessed. Decided together (the plan's milestones M1-M8):
+
+- **Windows, Linux and x86 code go**: D3D11, Vulkan, paraLLEl-GS, the Vita / Android runtime bits, llvm-mingw / Visual
+  Studio / Linux packages in the tools, the Windows zip and the AppImage, CI's Windows and Linux jobs, docs/LINUX.md.
+  The emulated paths stay (the CPU GS backend, the null RHI, every `PS2X_HLE=0`-style switch). sse2neon stays: the
+  recompiled code keeps the EE's registers in SSE types throughout, so native NEON output is a project of its own.
+- **macOS 26 or newer**, for the game and the installer alike (the installer needs it, and players build the game
+  through it). Apple's clang and the Command Line Tools stay the only toolchain (no Xcode).
+- **SDL3 goes entirely**: an AppKit window and event loop, GameController for gamepads, keyboard and mouse (GCMouse:
+  raw, unaccelerated deltas - SDL3 on macOS reads `NSEvent deltaX`, which carries the system's pointer acceleration),
+  CoreAudio for sound, Dear ImGui through its macOS backend. Behind the same `platform.h`.
+- **Presentation on the display's clock** (CAMetalDisplayLink) instead of a timer next to Metal's vsync.
+- **Shaders written in MSL**: the HLSL sources and the HLSL -> SPIR-V -> MSL tools go once the MSL is the source.
+- **A PC-style on-foot camera** as an option (the car camera already works that way); lock-on and the other vehicle
+  cameras keep the mouse as stick speed for now.
+- **A SwiftUI installer** in place of the C++ launcher, modelled on the user's MacAndreas launcher.
+
+What would change it: nothing planned - the other platforms live on in the upstream project.

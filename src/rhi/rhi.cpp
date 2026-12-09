@@ -11,8 +11,6 @@ namespace rhi
     {
         switch (backend)
         {
-        case Backend::D3D11: return "D3D11";
-        case Backend::Vulkan: return "Vulkan";
         case Backend::Null: return "null";
         case Backend::Metal: return "Metal";
         }
@@ -26,11 +24,7 @@ namespace rhi
         char lower[16] = {};
         for (size_t i = 0; name[i] && i + 1 < sizeof(lower); ++i)
             lower[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[i])));
-        if (std::strcmp(lower, "d3d11") == 0)
-            out = Backend::D3D11;
-        else if (std::strcmp(lower, "vulkan") == 0)
-            out = Backend::Vulkan;
-        else if (std::strcmp(lower, "null") == 0)
+        if (std::strcmp(lower, "null") == 0)
             out = Backend::Null;
         else if (std::strcmp(lower, "metal") == 0)
             out = Backend::Metal;
@@ -43,15 +37,7 @@ namespace rhi
     {
         switch (backend)
         {
-#if defined(VCS_HAVE_D3D11)
-        case Backend::D3D11: return true;
-#endif
-#if defined(VCS_HAVE_VULKAN)
-        case Backend::Vulkan: return true;
-#endif
-#if defined(VCS_HAVE_METAL)
         case Backend::Metal: return true;
-#endif
         case Backend::Null: return true;
         default: return false;
         }
@@ -59,15 +45,7 @@ namespace rhi
 
     Backend defaultBackend()
     {
-#if defined(VCS_HAVE_D3D11)
-        return Backend::D3D11;
-#elif defined(VCS_HAVE_METAL)
         return Backend::Metal;
-#elif defined(VCS_HAVE_VULKAN)
-        return Backend::Vulkan;
-#else
-        return Backend::Null;
-#endif
     }
 
     int gpuId(uint32_t vendorId, uint32_t deviceId, int ordinal)
@@ -97,30 +75,14 @@ namespace rhi
 
     std::vector<Gpu> listGpus()
     {
-#if defined(VCS_HAVE_D3D11)
-        return listD3D11Gpus();
-#elif defined(VCS_HAVE_METAL)
         return listMetalGpus();
-#elif defined(VCS_HAVE_VULKAN)
-        return listVulkanGpus();
-#else
-        return {};
-#endif
     }
 
     std::unique_ptr<Device> createDevice(const DeviceDesc &desc, std::string &error)
     {
         switch (desc.backend)
         {
-#if defined(VCS_HAVE_D3D11)
-        case Backend::D3D11: return createD3D11Device(desc, error);
-#endif
-#if defined(VCS_HAVE_VULKAN)
-        case Backend::Vulkan: return createVulkanDevice(desc, error);
-#endif
-#if defined(VCS_HAVE_METAL)
         case Backend::Metal: return createMetalDevice(desc, error);
-#endif
         case Backend::Null: return createNullDevice(desc, error);
         default: break;
         }

@@ -11,108 +11,18 @@
 #include <exception>
 #include <initializer_list>
 
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#include <dbghelp.h>
-#include "win_symbols.h"
-#elif defined(__linux__) || defined(__APPLE__)
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <unistd.h>
-#if defined(__APPLE__)
 #include <pthread.h>
 #include <sys/ucontext.h> // <ucontext.h> wants _XOPEN_SOURCE on macOS
-#else
-#include <ucontext.h>
-#include <sys/syscall.h>
-#endif
 #define VCS_CRASH_POSIX 1
-#endif
 
 namespace vcs
 {
     namespace
     {
-#if defined(_WIN32)
-        void printStack(CONTEXT *context)
-        {
-            HANDLE process = GetCurrentProcess();
-            SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
-            SymInitialize(process, nullptr, TRUE);
-            CONTEXT local{};
-            if (!context)
-            {
-                RtlCaptureContext(&local);
-                context = &local;
-            }
-            STACKFRAME64 frame{};
-            frame.AddrPC.Offset = context->Rip;
-            frame.AddrFrame.Offset = context->Rbp;
-            frame.AddrStack.Offset = context->Rsp;
-            frame.AddrPC.Mode = frame.AddrFrame.Mode = frame.AddrStack.Mode = AddrModeFlat;
-            for (int i = 0; i < 40; ++i)
-            {
-                if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, GetCurrentThread(), &frame, context, nullptr,
-                                 SymFunctionTableAccess64, SymGetModuleBase64, nullptr) ||
-                    frame.AddrPC.Offset == 0)
-                    break;
-                alignas(SYMBOL_INFO) char buffer[sizeof(SYMBOL_INFO) + 256];
-                auto *sym = reinterpret_cast<SYMBOL_INFO *>(buffer);
-                sym->SizeOfStruct = sizeof(SYMBOL_INFO);
-                sym->MaxNameLen = 255;
-                DWORD64 disp = 0;
-                IMAGEHLP_LINE64 line{sizeof(line)};
-                DWORD lineDisp = 0;
-                const bool haveSym = symFromAddr(process, frame.AddrPC.Offset, &disp, sym);
-                const bool haveLine = SymGetLineFromAddr64(process, frame.AddrPC.Offset, &lineDisp, &line);
-                std::fprintf(stderr, "[crash]   #%02d %016llx %s+0x%llx %s:%lu\n", i,
-                             static_cast<unsigned long long>(frame.AddrPC.Offset), haveSym ? sym->Name : "?",
-                             static_cast<unsigned long long>(disp), haveLine ? line.FileName : "",
-                             haveLine ? line.LineNumber : 0ul);
-            }
-            std::fflush(stderr);
-        }
-
-        // First-chance faults (seen before any handler or a later __fastfail): log the first few.
-        LONG WINAPI onFirstChance(EXCEPTION_POINTERS *info)
-        {
-            const DWORD code = info->ExceptionRecord->ExceptionCode;
-            if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
-                code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_STACK_OVERFLOW && code != 0xC0000409u)
-                return EXCEPTION_CONTINUE_SEARCH;
-            static volatile LONG reported = 0;
-            if (InterlockedIncrement(&reported) > 3)
-                return EXCEPTION_CONTINUE_SEARCH;
-            std::fprintf(stderr, "[crash] first-chance exception 0x%08lx at %p (thread %lu)", code,
-                         info->ExceptionRecord->ExceptionAddress, GetCurrentThreadId());
-            if (code == EXCEPTION_ACCESS_VIOLATION && info->ExceptionRecord->NumberParameters >= 2)
-                std::fprintf(stderr, " %s 0x%llx", info->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
-                             static_cast<unsigned long long>(info->ExceptionRecord->ExceptionInformation[1]));
-            std::fprintf(stderr, "\n");
-            printStack(info->ContextRecord);
-            return EXCEPTION_CONTINUE_SEARCH;
-        }
-
-        // The CRT's invalid-parameter path ends in __fastfail (0xC0000409) without any exception.
-        void onInvalidParameter(const wchar_t *expression, const wchar_t *function, const wchar_t *file, unsigned int line,
-                                uintptr_t)
-        {
-            std::fprintf(stderr, "[crash] CRT invalid parameter (%ls in %ls at %ls:%u)\n", expression ? expression : L"?",
-                         function ? function : L"?", file ? file : L"?", line);
-            printStack(nullptr);
-            std::_Exit(3);
-        }
-
-        LONG WINAPI onUnhandled(EXCEPTION_POINTERS *info)
-        {
-            std::fprintf(stderr, "[crash] unhandled exception 0x%08lx at %p\n", info->ExceptionRecord->ExceptionCode,
-                         info->ExceptionRecord->ExceptionAddress);
-            printStack(info->ContextRecord);
-            return EXCEPTION_CONTINUE_SEARCH;
-        }
-#elif VCS_CRASH_POSIX
+#if   VCS_CRASH_POSIX
         // Frames as "module+0xoffset (symbol+0xoffset)", then one llvm-symbolizer (macOS: atos) line per module seen. Called from
         // signal handlers: no allocation; dladdr is not async-signal-safe in theory, but the process is ending anyway.
         void printStack(void *faultPc)
@@ -150,7 +60,6 @@ namespace vcs
             {
                 if (!m)
                     break;
-#if defined(__APPLE__)
                 // atos takes the run's load address and the addresses as they were (macOS loads at a random slide)
                 Dl_info base{};
                 for (int i = first; i < n; ++i)
@@ -158,9 +67,6 @@ namespace vcs
                         break;
                 std::fprintf(stderr, "[crash] file and line: atos -o %s -l 0x%llx", m,
                              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(base.dli_fbase)));
-#else
-                std::fprintf(stderr, "[crash] file and line: llvm-symbolizer -e %s", m);
-#endif
                 for (int i = first; i < n; ++i)
                 {
                     Dl_info info{};
@@ -168,12 +74,7 @@ namespace vcs
                     {
                         // the return address minus one: the call, not the instruction after it (not for the fault)
                         const uintptr_t back = i == first && faultPc ? 0 : 1;
-#if defined(__APPLE__)
                         std::fprintf(stderr, " 0x%llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(frames[i]) - back));
-#else
-                        std::fprintf(stderr, " 0x%llx",
-                                     static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(frames[i]) - reinterpret_cast<uintptr_t>(info.dli_fbase) - back));
-#endif
                     }
                 }
                 std::fprintf(stderr, "\n");
@@ -188,24 +89,14 @@ namespace vcs
                 _exit(128 + sig);
             inside = 1;
             const ucontext_t *uc = static_cast<const ucontext_t *>(context);
-#if defined(__APPLE__) && defined(__aarch64__)
             void *pc = uc && uc->uc_mcontext ? reinterpret_cast<void *>(uc->uc_mcontext->__ss.__pc) : nullptr;
-#elif defined(__APPLE__)
-            void *pc = uc && uc->uc_mcontext ? reinterpret_cast<void *>(uc->uc_mcontext->__ss.__rip) : nullptr;
-#else
-            void *pc = uc ? reinterpret_cast<void *>(uc->uc_mcontext.gregs[REG_RIP]) : nullptr;
-#endif
             const char *name = sig == SIGSEGV ? "SIGSEGV" : sig == SIGBUS ? "SIGBUS" : sig == SIGILL ? "SIGILL" : sig == SIGFPE ? "SIGFPE" : "signal";
             std::fprintf(stderr, "[crash] %s at %p", name, pc);
             if ((sig == SIGSEGV || sig == SIGBUS) && info)
                 std::fprintf(stderr, " %s address %p", info->si_code == SEGV_ACCERR ? "no access to" : "bad", info->si_addr);
-#if defined(__APPLE__)
             uint64_t tid = 0;
             pthread_threadid_np(nullptr, &tid);
             std::fprintf(stderr, " (thread %llu)\n", static_cast<unsigned long long>(tid));
-#else
-            std::fprintf(stderr, " (thread %ld)\n", static_cast<long>(syscall(SYS_gettid)));
-#endif
             printStack(pc);
             // the default action: the exit status (and a core dump where enabled) say what happened
             signal(sig, SIG_DFL);
@@ -253,13 +144,7 @@ namespace vcs
     {
         std::set_terminate(&onTerminate);
         std::signal(SIGABRT, &onAbort);
-#if defined(_WIN32)
-        _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-        SetUnhandledExceptionFilter(&onUnhandled);
-        _set_invalid_parameter_handler(&onInvalidParameter);
-        if (std::getenv("VCS_CRASH_FIRST_CHANCE"))
-            AddVectoredExceptionHandler(1, &onFirstChance);
-#elif VCS_CRASH_POSIX
+#if   VCS_CRASH_POSIX
         // the handler runs on its own stack, so a stack overflow is reported too (the main thread's; other threads
         // report on their own stack)
         static char altStack[64 * 1024];

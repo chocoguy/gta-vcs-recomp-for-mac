@@ -18,11 +18,7 @@
 #include "game/vcs_hle_world.h"
 
 #include <algorithm>
-#if defined(USE_SSE2NEON) // arm64 (macOS): the SSE code through NEON
 #include "sse2neon.h"
-#else
-#include <immintrin.h>
-#endif
 #include <chrono>
 #include <cfenv>
 #include <cmath>

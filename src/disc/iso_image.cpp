@@ -2,16 +2,10 @@
 
 #include <cstring>
 
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace vcs
 {
@@ -66,36 +60,6 @@ namespace vcs
     bool IsoImage::open(const std::filesystem::path &path)
     {
         close();
-#if defined(_WIN32)
-        HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                                  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
-        if (file == INVALID_HANDLE_VALUE)
-        {
-            m_error = "cannot open " + path.string();
-            return false;
-        }
-        LARGE_INTEGER size{};
-        GetFileSizeEx(file, &size);
-        HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-        if (!mapping)
-        {
-            CloseHandle(file);
-            m_error = "cannot map " + path.string();
-            return false;
-        }
-        void *view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-        if (!view)
-        {
-            CloseHandle(mapping);
-            CloseHandle(file);
-            m_error = "cannot map view of " + path.string();
-            return false;
-        }
-        m_file = file;
-        m_mapping = mapping;
-        m_data = static_cast<const uint8_t *>(view);
-        m_size = static_cast<uint64_t>(size.QuadPart);
-#else
         int fd = ::open(path.c_str(), O_RDONLY);
         if (fd < 0)
         {
@@ -113,7 +77,6 @@ namespace vcs
         }
         m_data = static_cast<const uint8_t *>(view);
         m_size = static_cast<uint64_t>(st.st_size);
-#endif
 
         if (m_size < 17 * kSectorSize)
         {
@@ -183,25 +146,10 @@ namespace vcs
 
     void IsoImage::close()
     {
-#if defined(_WIN32)
-        if (m_data)
-        {
-            UnmapViewOfFile(m_data);
-        }
-        if (m_mapping)
-        {
-            CloseHandle(static_cast<HANDLE>(m_mapping));
-        }
-        if (m_file)
-        {
-            CloseHandle(static_cast<HANDLE>(m_file));
-        }
-#else
         if (m_data)
         {
             munmap(const_cast<uint8_t *>(m_data), m_size);
         }
-#endif
         m_data = nullptr;
         m_mapping = nullptr;
         m_file = nullptr;

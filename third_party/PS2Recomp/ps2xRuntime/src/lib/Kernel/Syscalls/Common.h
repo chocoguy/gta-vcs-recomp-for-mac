@@ -23,10 +23,8 @@
 #include <memory>
 #include <string>
 
-#ifndef _WIN32
 #include <unistd.h>
 #include <sys/stat.h>
-#endif
 #include <ThreadNaming.h>
 
 std::string translatePs2Path(const char *ps2Path);

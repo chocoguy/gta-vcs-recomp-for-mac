@@ -64,13 +64,8 @@ static constexpr int FB_HEIGHT = 512;
 static constexpr int DEFAULT_DISPLAY_HEIGHT = 448;
 static constexpr uint32_t DEFAULT_FB_SIZE = FB_WIDTH * FB_HEIGHT * 4;
 static constexpr uint32_t DEFAULT_FB_ADDR = (PS2_RAM_SIZE - DEFAULT_FB_SIZE - 0x10000u);
-#if defined(PLATFORM_VITA)
-static constexpr int HOST_WINDOW_WIDTH = 960;
-static constexpr int HOST_WINDOW_HEIGHT = 544;
-#else
 static constexpr int HOST_WINDOW_WIDTH = FB_WIDTH;
 static constexpr int HOST_WINDOW_HEIGHT = DEFAULT_DISPLAY_HEIGHT;
-#endif
 struct ElfHeader
 {
     uint32_t magic;
@@ -327,18 +322,6 @@ namespace
             return {};
         }
 
-#if defined(PLATFORM_VITA)
-        const std::string generic = path.generic_string();
-        const std::size_t colon = generic.find(':');
-        if (colon != std::string::npos && colon != 0u)
-        {
-            const std::size_t slash = generic.find_first_of("/\\");
-            if (slash == std::string::npos || colon < slash)
-            {
-                return path.lexically_normal();
-            }
-        }
-#endif
 
         std::error_code ec;
         const std::filesystem::path absolute = std::filesystem::absolute(path, ec);
@@ -883,13 +866,8 @@ PS2Runtime::~PS2Runtime()
         requestStop();
         m_iopSubsystem.reset();
         m_iopHost.reset();
-#if defined(PLATFORM_VITA)
-        m_audioBackend.stopAll();
-        m_audioBackend.setAudioReady(false);
-#else
         ps2AudioShutdown(); // [gta-recomp]
         m_audioBackend.setAudioReady(false);
-#endif
         if (m_debugUiInitialized && m_debugUiShutdownCallback)
         {
             m_debugUiShutdownCallback(*this, m_debugUiUserData);
@@ -1248,9 +1226,6 @@ bool PS2Runtime::initialize(const char *title)
             std::cerr << "Failed to bind runtime core subsystems" << std::endl;
             return false;
         }
-#if defined(PLATFORM_VITA)
-        InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
-#else
         // [gta-recomp] Host window, input and audio through the platform layer (SDL3); PS2X_HIDDEN=1: no window on the
         // desktop (runtime/ps2_control.h). The window is drawn through the RHI (D3D11 / Vulkan, render/presenter.h);
         // host frames are paced to 60/s by platform::waitNextFrame().
@@ -1266,7 +1241,6 @@ bool PS2Runtime::initialize(const char *title)
             if (std::sscanf(e, "%dx%d", &w, &h) == 2 && w > 0 && h > 0)
                 window.width = w, window.height = h;
         }
-        window.vulkan = present::backendNeedsVulkanWindow();
         if (!platform::init(window) || !present::init(window.width, window.height))
         {
             std::cerr << "Failed to create the window" << std::endl;
@@ -1292,7 +1266,6 @@ bool PS2Runtime::initialize(const char *title)
         ps2control::start();
         ps2AudioInit(); // [gta-recomp] SPU2 output stream
         m_audioBackend.setAudioReady(platform::audioAvailable());
-#endif
         if (m_debugUiInitCallback)
         {
             m_debugUiInitCallback(*this, m_debugUiUserData);
@@ -1895,9 +1868,7 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
 
     if (firstReport && policy == MissingFunctionPolicy::BreakOnce)
     {
-#if defined(_MSC_VER)
-        __debugbreak();
-#elif defined(__clang__)
+#if   defined(__clang__)
         __builtin_debugtrap(); // [gta-recomp] Linux: SIGTRAP, stops in a debugger
 #endif
     }
@@ -3214,13 +3185,9 @@ void PS2Runtime::run()
         using SpikeClock = std::chrono::steady_clock;
         const auto spikeT0 = SpikeClock::now();
         const auto threadCpuMs = []() -> double { // the main thread's own CPU time: wall minus this = blocked or preempted
-#if defined(_WIN32)
-            return -1.0; // not on Windows yet (windows.h stays out of this file)
-#else
             timespec ts{};
             clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
             return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
-#endif
         };
         const double spikeCpu0 = spikeMs > 0.0 ? threadCpuMs() : 0.0;
         double spikeCpuFrames = 0.0;

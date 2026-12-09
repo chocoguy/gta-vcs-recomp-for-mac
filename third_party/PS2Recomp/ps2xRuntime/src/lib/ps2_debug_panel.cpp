@@ -10,7 +10,7 @@
 #include "Kernel/Stubs/MemoryCard.h"
 #include "Kernel/Stubs/Pad.h"
 
-#if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
+#if defined(PS2X_ENABLE_DEBUG_UI)
 #include "imgui.h"
 #include "platform/platform.h"
 #endif
@@ -31,7 +31,7 @@
 
 namespace
 {
-#if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
+#if defined(PS2X_ENABLE_DEBUG_UI)
     const char *threadStatusName(EeThreadStatus status)
     {
         switch (status)
@@ -2177,7 +2177,7 @@ namespace
 }
 void PS2DebugPanel::initialize()
 {
-#if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
+#if defined(PS2X_ENABLE_DEBUG_UI)
     if (!m_initialized)
     {
         // [gta-recomp] the platform layer owns the Dear ImGui context and frame
@@ -2188,7 +2188,7 @@ void PS2DebugPanel::initialize()
 
 void PS2DebugPanel::shutdown()
 {
-#if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
+#if defined(PS2X_ENABLE_DEBUG_UI)
     if (m_initialized)
     {
         m_initialized = false;
@@ -2198,7 +2198,7 @@ void PS2DebugPanel::shutdown()
 
 void PS2DebugPanel::draw(PS2Runtime &runtime)
 {
-#if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
+#if defined(PS2X_ENABLE_DEBUG_UI)
     if (!m_initialized)
     {
         return;

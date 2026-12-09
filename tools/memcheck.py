@@ -7,8 +7,8 @@
 From a copy of the Fort Baxter card, hidden, as players run it (60 fps, frame-rate independent timing): an invincible
 player in an AI-driven car, moved to the next of 16 spots across the map every --leg seconds - every move streams models
 in at new addresses, which is what made the RSL recordings grow without end (2.3 GB an hour on this route; PERFORMANCE.md
-31). Every 10 s a row in OUT/<name>.csv: private bytes, working set, "memory" (the private working set: Task Manager's
-Memory column; RssAnon on Linux), the recordings (count, MB held, dropped so far, from the game's [rsl-world] log lines),
+31). Every 10 s a row in OUT/<name>.csv: private bytes and "memory" (both the physical footprint: Activity Monitor's
+Memory column), working set (the resident size), the recordings (count, MB held, dropped so far, from the game's [rsl-world] log lines),
 game frames, the player's position.
 
 The verdict: the trend of "memory" over the second half of the run, least squares, in MB a minute. Above --max-rise it
@@ -24,9 +24,11 @@ build/memcheck/<date-time>; two checks side by side need their own --port and --
 import argparse
 import csv
 import ctypes
+import ctypes.util
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -41,116 +43,35 @@ MB = float(2 ** 20)
 
 
 # ---- the game's process and its memory ------------------------------------------------------------------------------
-def _children_windows(parent):
-    import ctypes.wintypes as wt
-
-    class Entry(ctypes.Structure):
-        _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD), ("th32ProcessID", wt.DWORD),
-                    ("th32DefaultHeapID", ctypes.c_void_p), ("th32ModuleID", wt.DWORD), ("cntThreads", wt.DWORD),
-                    ("th32ParentProcessID", wt.DWORD), ("pcPriClassBase", wt.LONG), ("dwFlags", wt.DWORD),
-                    ("szExeFile", wt.WCHAR * 260)]
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateToolhelp32Snapshot.restype = wt.HANDLE
-    snap = k32.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
-    e = Entry()
-    e.dwSize = ctypes.sizeof(e)
-    found = []
-    ok = k32.Process32FirstW(wt.HANDLE(snap), ctypes.byref(e))
-    while ok:
-        if e.th32ParentProcessID == parent:
-            found.append((e.th32ProcessID, e.szExeFile.lower()))
-        ok = k32.Process32NextW(wt.HANDLE(snap), ctypes.byref(e))
-    k32.CloseHandle(wt.HANDLE(snap))
-    return found
-
-
-def _children_linux(parent):
-    found = []
-    for name in os.listdir("/proc"):
-        if not name.isdigit():
-            continue
-        try:
-            with open("/proc/%s/stat" % name) as f:
-                stat = f.read()
-        except OSError:
-            continue
-        comm = stat[stat.find("(") + 1:stat.rfind(")")]
-        if int(stat[stat.rfind(")") + 2:].split()[1]) == parent:
-            found.append((int(name), comm.lower()))
-    return found
-
-
 def game_pid(runner_pid):
-    """vcs(.exe) started by run.py (the rig's process)."""
-    for pid, name in (_children_windows if os.name == "nt" else _children_linux)(runner_pid):
-        if name in ("vcs.exe", "vcs"):
-            return pid
+    """vcs started by run.py (the rig's process)."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and int(parts[1]) == runner_pid and os.path.basename(parts[2]) == "vcs":
+            return int(parts[0])
     return None
 
 
-def _memory_windows(pid):
-    import ctypes.wintypes as wt
-
-    class Counters(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS_EX
-        _fields_ = [("cb", wt.DWORD), ("PageFaultCount", wt.DWORD), ("PeakWorkingSetSize", ctypes.c_size_t),
-                    ("WorkingSetSize", ctypes.c_size_t), ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaPagedPoolUsage", ctypes.c_size_t), ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t), ("PagefileUsage", ctypes.c_size_t),
-                    ("PeakPagefileUsage", ctypes.c_size_t), ("PrivateUsage", ctypes.c_size_t)]
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    psapi = ctypes.WinDLL("psapi", use_last_error=True)
-    k32.OpenProcess.restype = wt.HANDLE
-    h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return None
-    c = Counters()
-    c.cb = ctypes.sizeof(c)
-    ok = psapi.GetProcessMemoryInfo(wt.HANDLE(h), ctypes.byref(c), c.cb)
-    k32.CloseHandle(wt.HANDLE(h))
-    if not ok:
-        return None
-    # the private working set (Task Manager's Memory column): SYSTEM_PROCESS_INFORMATION.WorkingSetPrivateSize, the
-    # 64-bit layout (offset 8; UniqueProcessId at 0x50; NextEntryOffset first)
-    private_ws = None
-    if ctypes.sizeof(ctypes.c_void_p) == 8:
-        ntdll = ctypes.WinDLL("ntdll")
-        size = wt.ULONG(1 << 20)
-        while True:
-            buf = ctypes.create_string_buffer(size.value)
-            need = wt.ULONG(0)
-            if ntdll.NtQuerySystemInformation(5, buf, size, ctypes.byref(need)) == 0:
-                break
-            size = wt.ULONG(max(need.value, size.value * 2))
-        raw, off = buf.raw, 0
-        while True:
-            nxt = int.from_bytes(raw[off:off + 4], "little")
-            if int.from_bytes(raw[off + 0x50:off + 0x58], "little") == pid:
-                private_ws = int.from_bytes(raw[off + 8:off + 16], "little")
-                break
-            if not nxt:
-                break
-            off += nxt
-    return c.PrivateUsage / MB, c.WorkingSetSize / MB, (private_ws / MB if private_ws is not None else None)
-
-
-def _memory_linux(pid):
-    v = {}
-    try:
-        with open("/proc/%d/status" % pid) as f:
-            for line in f:
-                k, _, rest = line.partition(":")
-                if k in ("VmData", "VmRSS", "RssAnon"):
-                    v[k] = int(rest.split()[0]) / 1024.0  # kB
-    except OSError:
-        return None
-    return v.get("VmData"), v.get("VmRSS"), v.get("RssAnon")
+_LIBPROC = None
 
 
 def memory(pid):
-    """(private bytes, working set, private working set) in MB; None when the process is gone."""
-    return (_memory_windows if os.name == "nt" else _memory_linux)(pid)
+    """(private bytes, working set, memory) in MB - the physical footprint (Activity Monitor's Memory column), the
+    resident size, the footprint again - from proc_pid_rusage (rusage_info_v2: ri_resident_size at 64,
+    ri_phys_footprint at 72); None when the process is gone."""
+    global _LIBPROC
+    if _LIBPROC is None:
+        _LIBPROC = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib", use_errno=True)
+    buf = ctypes.create_string_buffer(512)
+    if _LIBPROC.proc_pid_rusage(ctypes.c_int(pid), ctypes.c_int(2), buf) != 0:  # RUSAGE_INFO_V2
+        return None
+    resident = int.from_bytes(buf.raw[64:72], "little")
+    footprint = int.from_bytes(buf.raw[72:80], "little")
+    return footprint / MB, resident / MB, footprint / MB
 
 
 # ---- the game's own word (VCS_RSL_WORLD_LOG) ------------------------------------------------------------------------

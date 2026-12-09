@@ -15,7 +15,7 @@ overlay's numbers for the second before the shot), OUT/run.log and OUT/scenes.js
 
 compare: scenes marked static should match closely between runs (same renderer -> mean difference ~0);
 moving scenes differ with timing, so they are reported but only fail when the picture is black or missing.
-Needs Pillow for compare / contact sheets.
+Contact sheets need Pillow; compare works without it (no diff images then).
 """
 import argparse
 import json
@@ -180,8 +180,32 @@ def cmd_capture(a):
     print(f"{len(taken)} scenes in {a.out}")
 
 
+def _compare_plain(ref, new):
+    """compare_images without Pillow (the Command Line Tools' Python has none): the same numbers from
+    toolchain.read_png, no diff image. Pictures of different sizes are compared over the smaller one."""
+    wa, ha, ra = tc.read_png(ref)
+    wb, hb, rb = tc.read_png(new)
+    w, h = min(wa, wb), min(ha, hb)
+    total = big = 0
+    bright = 0
+    for y in range(h):
+        la, lb = ra[y], rb[y]
+        for x in range(w * 3):
+            total += abs(la[x] - lb[x])
+            bright += lb[x]
+        for x in range(w):
+            r, g, b = (abs(la[3 * x + k] - lb[3 * x + k]) for k in range(3))
+            if (r * 299 + g * 587 + b * 114) // 1000 >= 25:
+                big += 1
+    n = float(w * h)
+    return total / (n * 3), big * 100.0 / n, bright / (n * 3)
+
+
 def compare_images(ref, new, diff_path):
-    from PIL import Image, ImageChops, ImageStat
+    try:
+        from PIL import Image, ImageChops, ImageStat
+    except ImportError:
+        return _compare_plain(ref, new)
     a = Image.open(ref).convert("RGB")
     b = Image.open(new).convert("RGB")
     if a.size != b.size:
@@ -198,7 +222,7 @@ def cmd_compare(a):
     try:
         import PIL  # noqa: F401
     except ImportError:
-        tc.fail("compare needs Pillow (pip install pillow)")
+        print("[scenes] no Pillow: the numbers from the standard library's PNG reader, no diff images")
     with open(os.path.join(a.ref, "scenes.json")) as f:
         scenes = json.load(f)["scenes"]
     out = a.out or os.path.join(a.new, "diff")
