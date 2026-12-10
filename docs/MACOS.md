@@ -79,7 +79,8 @@ part of that check:
 Checked (2026-12-09): the reference scenes (pause map 0.13, as before), the intro movies (all pictures shown, at most
 0.07 s from the sound), a visible run quit through the control channel, `latency.py` against the SDL3 layer built
 again for an A/B - 60 fps windowed 17.4-20.0 / 25.6-28.4 ms against SDL3's 17.6-18.4 / 26.2-26.7 (the same within this
-Mac's spread), Display refresh full screen 21.5-22.2 / 22.4-30.7. Not checked here: real keyboard / mouse / gamepad
+Mac's spread), Display refresh full screen 21.5-22.2 / 22.4-30.7 (both a game frame short of the picture on screen,
+PERFORMANCE.md 35). Not checked here: real keyboard / mouse / gamepad
 input and rumble (test tools inject input above the platform layer, and no pad is attached), the mouse
 sensitivity with raw counts, the gameplay checks (no card on this Mac).
 

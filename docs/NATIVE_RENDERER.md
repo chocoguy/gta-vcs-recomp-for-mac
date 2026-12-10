@@ -376,7 +376,9 @@ The HUD, text and radar are drawn over the shown picture at the window's size in
   drawing into the buffer (the next frame's scene) makes it stale, and the next HUD draw starts it afresh. A plain
   copy of a buffer takes its layer along: VCS copies its finished frame (FBP 140) into the displayed buffer (FBP 0)
   at the start of the next frame. The copy also closes the source's layer (the next HUD draw replaces it): the pause
-  menu draws nothing else into FBP 140, so its layer grew by a frame's menu every frame before.
+  menu draws nothing else into FBP 140, so its layer grew by a frame's menu every frame before. Since 2026-12-09 the
+  window shows the copy's source at the end of a frame that began with the copy and drew into it (the early picture,
+  PERFORMANCE.md 35) - with the source's layer, the one the next copy would have carried over.
 - **Drawing.** `composeDisplay` makes the picture at the output size (`gsHwSetOutputSize`: the window's letterboxed
   area, set by the runtime each host frame), blits the displayed buffer into it (bilinear, as the presenter scaled it
   before) and draws the displayed buffer's layer on top with the same draw shaders, textures and blend modes: target

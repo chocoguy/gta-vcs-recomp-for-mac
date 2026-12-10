@@ -910,6 +910,7 @@ namespace
         void execute(const Frame &f, bool logDraws)
         {
             m_execWide = f.shown != 0; // [gta-recomp] the shape the frame's drawing is for (shapeOf)
+            m_execInputNs = f.inputNs; // [gta-recomp] the input its pictures are drawn from (pictureInputNs)
             m_dev.pushMarker("gs frame");
             const size_t bytes = f.vertices.size() * sizeof(HwVertex);
             if (bytes)
@@ -999,6 +1000,7 @@ namespace
                 }
                 case CmdType::RtDrop:
                     endPass();
+                    noteWrite(f.rtDrops[c.index]); // [gta-recomp] its picture is gone (earlyPictureEnd)
                     dropRt(f.rtDrops[c.index]);
                     m_hud.erase(f.rtDrops[c.index]);
                     break;
@@ -1020,6 +1022,7 @@ namespace
                         logDraw(f, d);
                     }
                     m_shapeOf[d.s.fbp] = m_execWide; // [gta-recomp] the pause menu draws only into the layer
+                    noteWrite(d.s.fbp);              // [gta-recomp] the layer is part of the buffer's picture
                     HudLayer &layer = m_hud[d.s.fbp];
                     if (layer.stale || layer.closed)
                     {
@@ -1121,10 +1124,12 @@ namespace
             sources.endFrame();
             endPass();
             m_dev.popMarker();
+            earlyPictureEnd(f); // [gta-recomp]
         }
 
         void composeDisplay(const Frame &f)
         {
+            const uint32_t shown = shownFbp(f); // [gta-recomp] the displayed buffer, or the finished frame shown early
             m_displayW = f.displayW;
             m_displayH = f.displayH;
             uint32_t w = m_displayW * m_scale, h = m_displayH * m_scale;
@@ -1153,7 +1158,7 @@ namespace
                     w = static_cast<uint32_t>(std::lround(ow * up));
                     h = static_cast<uint32_t>(std::lround(oh * up));
                 }
-                auto it = m_hud.find(f.displayFbp);
+                auto it = m_hud.find(shown);
                 if (f.displayFromRt && it != m_hud.end() && !it->second.stale && !it->second.draws.empty())
                     layer = &it->second;
                 static const bool rtLog = std::getenv("PS2X_HW_RT_LOG") != nullptr; // [gta-recomp] the targets, every 5 s
@@ -1177,8 +1182,8 @@ namespace
                     std::string s;
                     for (const auto &[fbp, l] : m_hud)
                         s += " " + std::to_string(fbp) + (l.stale ? "(stale," : "(") + std::to_string(l.draws.size()) + " draws)";
-                    std::fprintf(stderr, "[gs-hw] hud layer: display fbp %u at %u,%u fromRt %d, output %ux%u, layers:%s\n", f.displayFbp,
-                                 f.displayX, f.displayY, f.displayFromRt ? 1 : 0, w, h, s.c_str());
+                    std::fprintf(stderr, "[gs-hw] hud layer: display fbp %u (shown %u) at %u,%u fromRt %d, output %ux%u, layers:%s\n",
+                                 f.displayFbp, shown, f.displayX, f.displayY, f.displayFromRt ? 1 : 0, w, h, s.c_str());
                 }
             }
             if (!w || !h)
@@ -1188,7 +1193,7 @@ namespace
                 endPass();
                 m_display = m_dev.createTexture({w, h, rhi::Format::RGBA8, rhi::UsageRenderTarget | rhi::UsageSampled, "gs display"});
             }
-            auto it = m_rts.find(f.displayFbp);
+            auto it = m_rts.find(shown);
             if (f.displayFromRt && it != m_rts.end())
             {
                 // the PS2 frame buffer's alpha is not shown: written as 1
@@ -2159,7 +2164,10 @@ namespace
             Rt &dst = rtFor(s.fbp, s.fbw, s.scy1 + 1u);
             hudOnDraw(s);
             if (plain)
+            {
                 blurHistoryKeep(f, src->second, s.rtFbp, s.fbp); // [gta-recomp] the finished picture, for the motion blur
+                noteFrameCopy(s.rtFbp, s.fbp);                   // [gta-recomp] the early picture (earlyPictureEnd)
+            }
             if (plain && dst.scale == src->second.scale && dst.samples == 1u) // a multisampled copy is drawn (below)
             {
                 rhi::Texture &from = readable(src->second);
@@ -2307,6 +2315,9 @@ namespace
             if (ds.tme && ds.texIsRt && !ds.abe && ds.rtFbp != ds.fbp) // [gta-recomp] a copy takes its picture's shape along
                 if (auto it = m_shapeOf.find(ds.rtFbp); it != m_shapeOf.end())
                     m_shapeOf[ds.fbp] = it->second;
+            if (ds.tme && ds.texIsRt && !ds.abe && ds.rtFbp != ds.fbp) // [gta-recomp] a copy's picture is its source's
+                if (auto it = m_pictureInputNs.find(ds.rtFbp); it != m_pictureInputNs.end())
+                    m_pictureInputNs[ds.fbp] = it->second;
             if (ds.tme && ds.texIsRt && !ds.abe && ds.rtFbp != ds.fbp && !m_hud.empty())
                 if (auto it = m_hud.find(ds.rtFbp); it != m_hud.end() && !it->second.stale)
                 {
@@ -2320,6 +2331,7 @@ namespace
         void hudSceneDraw(uint32_t fbp)
         {
             m_shapeOf[fbp] = m_execWide; // [gta-recomp] drawn for the executing frame's shape
+            noteWrite(fbp);              // [gta-recomp] the early picture's and the input delay's bookkeeping
             if (!m_hud.empty())
                 if (auto it = m_hud.find(fbp); it != m_hud.end())
                     it->second.stale = true;
@@ -2709,7 +2721,121 @@ namespace
             return it != m_shapeOf.end() ? it->second : fallback;
         }
 
+        // [gta-recomp] The buffer whose picture is shown for frame f (composeDisplay): the displayed one, or the finished
+        // frame shown early (earlyPictureEnd).
+        uint32_t shownFbp(const Frame &f) const
+        {
+            return m_early.active && m_early.dst == f.displayFbp && f.displayFromRt ? m_early.src : f.displayFbp;
+        }
+
+        // [gta-recomp] The input snapshot of the frame that drew the picture now in buffer fbp (a copy carries it along);
+        // 0: not known. The input delay is measured to the picture on screen, not to the newest frame: VCS shows the
+        // previous frame's picture (earlyPictureEnd), and the newest frame's input undercounted the delay by that frame.
+        int64_t pictureInputNs(uint32_t fbp) const
+        {
+            auto it = m_pictureInputNs.find(fbp);
+            return it != m_pictureInputNs.end() ? it->second : 0;
+        }
+
     private:
+        // [gta-recomp] The finished picture shown at once (docs/PERFORMANCE.md 35). VCS draws each frame into one buffer
+        // (FBP 140) and copies it into the displayed one (FBP 0) with a plain full-screen copy at the start of the next
+        // frame (game-internals.md 6g), so at a frame's end the display registers point at the previous frame's picture:
+        // on the PS2, and here until now, every picture reached the screen one game frame after it was finished (16.7 ms
+        // at 60 fps, 33 at 30). When a frame begins with that copy into its displayed buffer (nativeFrameCopy: 1:1, the
+        // whole screen, nothing blended) and then draws into the copy's source, the source holds exactly what the next
+        // frame's copy will put on screen - it is shown now, with its HUD layer. A frame that draws into neither buffer
+        // keeps it (original timing's empty VBlanks); anything else - the copy left out, the displayed buffer drawn
+        // into after it, another buffer displayed - shows the displayed buffer as before. PS2X_HW_EARLY_PICTURE=0: off.
+        struct EarlyPicture
+        {
+            bool active = false;
+            uint32_t src = ~0u, dst = ~0u;         // shown: src, for the displayed buffer dst
+            uint32_t copySrc = ~0u, copyDst = ~0u; // this frame's frame copy
+            bool srcDrawn = false, dstDrawn = false; // this frame, after the copy
+            bool pairTouched = false;              // this frame: the shown pair drawn into
+            bool srcBeforeCopy = false;            // this frame: the shown source drawn into before its copy
+            // PS2X_RHI_STATS: every 10 s. changed: the source drawn into before the next copy took it - the picture shown
+            // early was not quite the one the PS2 shows (expected 0)
+            uint64_t frames = 0, kept = 0, fallbacks = 0, changed = 0;
+            int64_t statsNs = 0;
+        };
+        EarlyPicture m_early;
+        std::unordered_map<uint32_t, int64_t> m_pictureInputNs; // pictureInputNs
+        int64_t m_execInputNs = 0;                              // the executing frame's input snapshot
+
+        static bool earlyPictureOn()
+        {
+            static const bool on = [] {
+                const char *e = std::getenv("PS2X_HW_EARLY_PICTURE");
+                return !(e && e[0] == '0');
+            }();
+            return on;
+        }
+
+        // a write into buffer fbp by the executing frame (a draw, clear, upload, HUD layer draw, drop)
+        void noteWrite(uint32_t fbp)
+        {
+            m_pictureInputNs[fbp] = m_execInputNs;
+            EarlyPicture &e = m_early;
+            if (fbp == e.copySrc)
+                e.srcDrawn = true;
+            if (fbp == e.copyDst)
+                e.dstDrawn = true;
+            if (e.active && (fbp == e.src || fbp == e.dst))
+            {
+                e.pairTouched = true;
+                if (fbp == e.src && e.copyDst == ~0u)
+                    e.srcBeforeCopy = true;
+            }
+        }
+
+        // nativeFrameCopy: a plain copy of the whole screen from buffer src into dst
+        void noteFrameCopy(uint32_t src, uint32_t dst)
+        {
+            m_early.copySrc = src;
+            m_early.copyDst = dst;
+            m_early.srcDrawn = m_early.dstDrawn = false;
+        }
+
+        // the end of an executed frame: what composeDisplay shows (shownFbp)
+        void earlyPictureEnd(const Frame &f)
+        {
+            EarlyPicture &e = m_early;
+            if (e.active && e.copySrc == e.src && e.copyDst == e.dst && e.srcBeforeCopy)
+                ++e.changed;
+            if (earlyPictureOn() && f.displayFromRt && e.copyDst == f.displayFbp && e.srcDrawn && !e.dstDrawn &&
+                m_rts.count(e.copySrc))
+            {
+                e.active = true;
+                e.src = e.copySrc;
+                e.dst = e.copyDst;
+                ++e.frames;
+            }
+            else if (e.active && e.dst == f.displayFbp && f.displayFromRt && !e.pairTouched && m_rts.count(e.src))
+                ++e.kept; // nothing drawn: the picture shown early is still the next one
+            else if (e.active)
+            {
+                e.active = false;
+                ++e.fallbacks;
+            }
+            e.copySrc = e.copyDst = ~0u;
+            e.srcDrawn = e.dstDrawn = e.pairTouched = e.srcBeforeCopy = false;
+            static const bool stats = std::getenv("PS2X_RHI_STATS") != nullptr;
+            if (!stats)
+                return;
+            const int64_t now = steadyNs();
+            if (!e.statsNs)
+                e.statsNs = now;
+            if (now - e.statsNs < 10'000'000'000ll)
+                return;
+            std::fprintf(stderr, "[gs-hw] early picture %s: %llu frames shown at once, %llu kept, %llu back to the displayed buffer, "
+                                 "%llu changed before the next copy\n",
+                         earlyPictureOn() ? "on" : "off (PS2X_HW_EARLY_PICTURE=0)", (unsigned long long)e.frames,
+                         (unsigned long long)e.kept, (unsigned long long)e.fallbacks, (unsigned long long)e.changed);
+            e.frames = e.kept = e.fallbacks = e.changed = 0;
+            e.statsNs = now;
+        }
         std::unique_ptr<rhi::Buffer> m_hudVb;
         std::vector<HwVertex> m_hudShifted;
         Scale m_frameScale{0.0f, 0.0f}; // [gta-recomp] the native frame's scale (x 0: off; setFrameSize)
@@ -4619,12 +4745,16 @@ namespace
                 if (m_dumpBatchesLeft > 0)
                     --m_dumpBatchesLeft;
                 m_rhi->composeDisplay(*frames.back());
-                g_shownInputNs.store(frames.back()->inputNs, std::memory_order_relaxed); // [gta-recomp] gsHwShownInputNs
+                // [gta-recomp] gsHwShownInputNs: the input of the frame that drew the picture on screen (pictureInputNs) -
+                // until 2026-12-09 the newest frame's, a game frame short while the previous frame's picture was shown
+                const uint32_t shownFbp = m_rhi->shownFbp(*frames.back());
+                const int64_t pictureInputNs = frames.back()->displayFromRt ? m_rhi->pictureInputNs(shownFbp) : 0;
+                g_shownInputNs.store(pictureInputNs > 0 ? pictureInputNs : frames.back()->inputNs, std::memory_order_relaxed);
                 noteDelayStages(frames.back()->inputNs, frames.back()->queuedNs, takenNs);
                 // [gta-recomp] the shape on screen is the displayed picture's own (shapeOf), not the newest frame's
                 {
                     const Frame &shown = *frames.back();
-                    m_shownWide = shown.displayFromRt ? m_rhi->shapeOf(shown.displayFbp, shown.shown != 0) : shown.shown != 0;
+                    m_shownWide = shown.displayFromRt ? m_rhi->shapeOf(shownFbp, shown.shown != 0) : shown.shown != 0;
                 }
                 {
                     // [gta-recomp] lastFrameInfo: per frame of the batch: draws / native draws / clears / rt drops,

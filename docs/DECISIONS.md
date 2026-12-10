@@ -1606,7 +1606,34 @@ default. Paced frames present with the layer's vertical sync off (the compositor
 `VCS_PACED_SYNC=1` is the switch back, `VCS_DISPLAY_LINK=0` the timer.
 
 What would change it: a display or macOS where the compositor's pipeline at the refresh rate is no deeper than at 60
-(ProMotion is not measured yet).
+(ProMotion is not measured yet). **Later the same day its premise fell**: these numbers were a game frame short (see
+"The finished picture at once" below); measured to the picture on screen, 120 is less delay than 60 while the GPU
+keeps up.
+
+## 2026-12-09 - The finished picture at once (the early picture), on by default
+
+The user still felt an input delay after PERFORMANCE.md 34 and asked for a deeper analysis. It found that VCS shows
+every picture a game frame after finishing it - drawn into FBP 140, copied into the displayed FBP 0 at the start of the
+next frame (game-internals.md 6g) - and that the delay report, counting from the newest frame's pad read, had never
+seen that frame. The renderer now shows FBP 140 at the frame's end when the frame began with that copy and drew into
+it: the same pictures, a game frame sooner (60 fps: 33.9 -> 17.3 ms input to screen; the user's own settings 49.9 ->
+29.9). Claude's choices:
+
+- **On by default, not a setting.** Nothing on screen changes but when it arrives; "authentic by default" is about
+  what the game shows, and the earlier delay work (frame lead, display pacing) was on by default too.
+  `PS2X_HW_EARLY_PICTURE=0` is the switch back and the reference.
+- **Recognised, not assumed**: only after a plain 1:1 full-screen copy into the displayed buffer and new drawing into
+  its source (the copy `nativeFrameCopy` already knew); any other frame shows the displayed buffer as before. The
+  counters (`PS2X_RHI_STATS`) prove each run: a picture shown early that the next frame changed before copying would
+  count, and `regress.py` fails on one.
+- **The delay is measured to the picture on screen** from now on (each buffer carries its frame's input). Earlier
+  numbers in PERFORMANCE.md 19, 33 and 34 are a game frame short; they are marked, not rewritten.
+- **The default frame rate cap is left at 60** - the user's call. Measured now, Display refresh (120) is less delay
+  (window 12.6 against 17.3 ms; full screen 20.9 against 22.7-28.3) while the GPU keeps up, which at 2x / 3x on a 4K
+  display it does not (PERFORMANCE.md 35).
+
+What would change it: a game screen that draws into FBP 140 before copying it (the counters would show it) - then
+that frame's copy is the picture, and the rule needs it.
 
 ## 2026-12-09 - The platform layer without SDL: what differs from the plan
 

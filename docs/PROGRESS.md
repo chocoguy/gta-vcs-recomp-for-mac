@@ -1153,6 +1153,14 @@ The repository is a port for Apple Silicon Macs only from here on (DECISIONS.md 
       syncs), and the frame lead runs again (its build time read a recycled frame's stamp: it never ran). Input to
       screen at 60 fps 35.1 / 43.5 -> 17.4 / 19.6 ms; at 120 48.8 -> 22.4 ms full screen. The default cap stays 60
       (at 120 the compositor holds frames a refresh longer). Not run: `cruise.py` (needs a card), ProMotion.
+      (These numbers are a game frame short: measured from the newest frame's pad read - F3b.)
+- [x] F3b - the hidden game frame (PERFORMANCE.md 35): VCS shows each picture a game frame after finishing it (copied
+      into the displayed buffer at the next frame's start), and the delay report missed that frame. The window now
+      shows the finished buffer at once (the early picture, `PS2X_HW_EARLY_PICTURE=0` = off) and the report follows
+      the picture on screen. Input to screen at 60 fps 33.9 / 42.2 -> 17.3 / 22.5 ms; original timing 87.6 -> 53.9;
+      the user's settings (full screen, vsync off, 3x) 49.9 -> 29.9. Checked: scenes off / on, the counters (0 back,
+      0 changed) in every timing mode, `regress.py`'s scenes step checks them. Left: the GPU's fixed cost a frame at
+      4K (6.4 ms at 1x, 12+ at 3x); the default cap (120 is now less delay while the GPU keeps up).
 - [x] F4 - the platform layer in AppKit / GameController / CoreAudio, no SDL3 (`platform_macos.mm`, MACOS.md "The
       platform layer"): the mouse's raw counts from GCMouse (`VCS_MOUSE_RAW=0`: the events' accelerated deltas), keys
       from the event stream, gamepads and rumble through GameController / CoreHaptics, sound through a CoreAudio
@@ -1404,6 +1412,7 @@ The repository is a port for Apple Silicon Macs only from here on (DECISIONS.md 
 | `PS2X_HW_SHADER_DEPTH=1` / `=0` | the GS pixel shader writes the depth (the default with D3D11 until 2026-11-04) / uses the rasterised depth, early depth rejection on (the default; PERFORMANCE.md 26, DECISIONS.md 2026-11-04) |
 | `PS2X_RHI_FULL_BARRIERS=1` | Vulkan: whole-pipeline barriers, as before the layout-based ones |
 | `VCS_MOUSE_RAW=0`, `VCS_MOUSE_RAW_SCALE=<f>`, `VCS_MOUSE_LOG=1`, `PS2X_SLEEP_SPIN_US=<us>` | the mouse's motion from the events (accelerated, as SDL3's) instead of GCMouse's raw counts; a factor on the raw counts; both sources' distance every 10 s; the spin at the end of a precise sleep (1000) - MACOS.md "The platform layer" |
+| `PS2X_HW_EARLY_PICTURE=0` | the window shows the displayed buffer (FBP 0, the previous frame's picture) instead of the finished frame at once - a game frame more delay, as the game was before 2026-12-09 (PERFORMANCE.md 35) |
 | `VCS_DISPLAY_LINK=0`, `VCS_PACED_SYNC=1`, `PS2X_PRESENT_MARGIN_US=<us>` | vertical sync on: host frames by the timer, not the display's refresh; the layer's own sync on as well for paced frames; the render budget's margin (2000) - PERFORMANCE.md 34 |
 | `PS2X_HOST_PACED=0`, `PS2X_FRAME_LEAD=0`, `PS2X_FRAME_LEAD_MARGIN_US=<us>` | frame-rate independent timing: the game's own deadline instead of the host's frames; no frame lead; the lead's margin (1500) - PERFORMANCE.md 19 |
 | `PS2X_WRITE_WATCH=1` (Linux) / `=0` (Windows) | the guest RAM write watch on Linux (opt-in there) / off on Windows - PERFORMANCE.md 20 |

@@ -5,7 +5,8 @@ them with a stored baseline.
     python tools/regress.py [OUT] [--quick] [--set-baseline]
 
 Steps (each a tool of its own, run in turn; the game window shows):
-  scenes    tools/scenes.py capture + compare with the baseline's scenes (picture diffs, perf)
+  scenes    tools/scenes.py capture + compare with the baseline's scenes (picture diffs, perf); the early picture's
+            counters from its log (every finished frame shown at once, none changed before the game's copy took it)
   tour      tools/tour.py on a fixed subset of the map grid (classes per point)
   missions  tools/missions.py on a few story missions (crash / hang / dark / frame time; 94 = GON_C3, the
             poolside ground the GPU clipping drew black)
@@ -48,17 +49,36 @@ TOOLS = os.path.join(ROOT, "tools")
 BASELINE = os.path.join(ROOT, "build", "regress", "baseline")
 
 
-def run(args, log):
+def run(args, log, env=None):
     print("  $", " ".join(args))
     with open(log, "w") as f:
-        r = subprocess.run([sys.executable] + args, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT)
+        r = subprocess.run([sys.executable] + args, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT,
+                           env=dict(os.environ, **env) if env else None)
     return r.returncode, open(log, errors="replace").read()
+
+
+EARLY = re.compile(r"\[gs-hw\] early picture on: (\d+) frames shown at once, (\d+) kept, (\d+) back to the displayed buffer, "
+                   r"(\d+) changed before the next copy")
+
+
+def early_picture(log_path):
+    """The early picture's counters over a run log (PS2X_RHI_STATS=1; docs/PERFORMANCE.md 35): each finished frame shown at
+    once instead of a game frame later. Passes when it ran and no picture shown early was changed before the game's own
+    copy took it (that picture would not be the one the PS2 shows)."""
+    text = open(log_path, errors="replace").read() if os.path.isfile(log_path) else ""
+    totals = [0, 0, 0, 0]
+    for m in EARLY.finditer(text):
+        totals = [t + int(v) for t, v in zip(totals, m.groups())]
+    r = dict(zip(("shown_at_once", "kept", "fallbacks", "changed"), totals))
+    r["pass"] = r["shown_at_once"] > 0 and r["changed"] == 0
+    return r
 
 
 def step_scenes(out, quick):
     cap = os.path.join(out, "scenes")
-    run([os.path.join(TOOLS, "scenes.py"), "capture", cap], os.path.join(out, "scenes_capture.log"))
+    run([os.path.join(TOOLS, "scenes.py"), "capture", cap], os.path.join(out, "scenes_capture.log"), {"PS2X_RHI_STATS": "1"})
     m = {"captured": sorted(f[:-4] for f in os.listdir(cap) if f.endswith(".png") and f != "sheet.png")} if os.path.isdir(cap) else {}
+    m["early_picture"] = early_picture(os.path.join(cap, "run.log"))
     ref = os.path.join(BASELINE, "scenes")
     if os.path.isdir(ref):
         rc, text = run([os.path.join(TOOLS, "scenes.py"), "compare", ref, cap], os.path.join(out, "scenes_compare.log"))
@@ -395,6 +415,10 @@ def compare(base, new):
                 aspect, r.get("right_edge"), r.get("view_window")))
     for s in new.get("scenes", {}).get("compare_failed", []):
         notes.append("scene %s differs from the baseline (see scenes_compare.log, diff images)" % s)
+    ep = new.get("scenes", {}).get("early_picture", {})
+    if ep and ep.get("pass") is not True:
+        notes.append("early picture: finished frames not shown at once, or shown before a change the next copy took %s "
+                     "(scenes/run.log, docs/PERFORMANCE.md 35)" % json.dumps(ep))
     return notes
 
 

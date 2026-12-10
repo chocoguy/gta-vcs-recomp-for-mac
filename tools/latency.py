@@ -10,6 +10,10 @@ window is shown (a hidden run has no layer and nothing is presented: only the GP
 independent timing (the players' default) at --fps; --vsync 0 / 1 / 2 is Display > Vertical sync (off, on, tearing).
 PS2X_FRAME_STATS=0: no per-frame readback (it waits for the GPU every frame). Writes OUT/latency.json (OUT defaults to
 build/latency/<fps>fps_vsync<v>) and prints the median of each report's p50 / p95.
+
+"input" is the pad read of the frame that drew the picture on screen (since 2026-12-09; before, the newest frame's,
+which undercounted by a game frame while the previous frame's picture was shown - docs/PERFORMANCE.md 35). The early
+picture's counters are printed too; PS2X_HW_EARLY_PICTURE=0 measures the game as it was (a picture a frame later).
 """
 import argparse
 import json
@@ -20,6 +24,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import regress  # noqa: E402
 import rig  # noqa: E402
 
 ROOT = rig.ROOT
@@ -117,6 +122,12 @@ def main():
         print("  before the GPU: input -> queued %.1f ms, queued -> taken %.1f ms" %
               (result["median"]["stages"]["to_queue"], result["median"]["stages"]["in_queue"]))
     print("  frames not shown: %d" % sum(r.get("not_shown", 0) for r in reports))
+    early = regress.early_picture(g.log_path)
+    result["early_picture"] = early
+    with open(os.path.join(out, "latency.json"), "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=1)
+    print("  early picture: %d frames shown at once, %d kept, %d back to the displayed buffer, %d changed before the copy" %
+          (early["shown_at_once"], early["kept"], early["fallbacks"], early["changed"]))
     if not a.hidden and result["median"]["input to screen"]["p50"] is None:
         # macOS presents nothing for a window that is fully covered (or on another Space): no presentation times then
         print("[latency] no presentation times: was the game's window covered or on another Space?")

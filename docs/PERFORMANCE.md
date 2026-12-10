@@ -968,7 +968,8 @@ fully covered window, and then there are no presentation times), a new game or t
 spot at noon, `PS2X_FRAME_STATS=0`; the median of the reports' p50 / p95, and gs_hw's split of the part before the GPU.
 
 The user's Mac: an **Apple M5** (10 cores, 24 GB), a **Dell S2725QS at 120 Hz** (4K, HiDPI), macOS 27, the ThinLTO
-build, frame-rate independent timing (the default), windowed unless said. p50 / p95 in ms:
+build, frame-rate independent timing (the default), windowed unless said. p50 / p95 in ms (from the newest frame's pad
+read: a game frame short of the picture on screen - section 35):
 
 | setting | input -> GPU done | GPU done -> screen | input -> screen | game build / waiting for the main thread |
 |---|---|---|---|---|
@@ -994,7 +995,9 @@ What it shows:
 
 ### 34. Apple Silicon: frames on the display's clock; the frame lead fixed (2026-12-09)
 
-Section 33's two causes, fixed, and a third found on the way. Same Mac, same tool (`tools/latency.py`), p50 / p95 in ms:
+Section 33's two causes, fixed, and a third found on the way. Same Mac, same tool (`tools/latency.py`), p50 / p95 in ms
+(**a game frame short**, as in section 33: measured from the newest frame's pad read while the previous frame's picture
+was on screen - section 35; add 16.7 ms at 60 fps, 8.3 at 120):
 
 | setting | before (33) | the lead fixed, timer | + display pacing, layer sync on | now: layer sync off |
 |---|---|---|---|---|
@@ -1046,7 +1049,78 @@ What it showed on the way:
   frames' finish lands against the compositor's latch. Next, if wanted: find that phase from `GPU done to screen`
   (it is a whole number of refreshes plus the wait for the latch) and start the frames that much later.
 
+### 35. Apple Silicon: the hidden game frame - each picture shown when it is finished (2026-12-09)
+
+The user still felt an input delay after section 34. A deeper look, from the key to the glass:
+
+**The measurement missed a frame.** `input to screen` started at the pad read of the newest frame (`Frame::inputNs`),
+but the picture on screen was the frame before's. VCS draws each frame into FBP 140 and copies it into the displayed
+FBP 0 with a plain full-screen copy at the start of the **next** frame (game-internals.md 6g); the display registers
+gs_hw captures at a frame's end (the limiter, before the flip) point at FBP 0 - the previous frame's picture. So
+every picture reached the screen a game frame after it was finished, on the PS2 and here, and sections 19, 33 and 34
+reported a game frame less than there was (34's 17.4 ms at 60 fps were ~34). The input time now follows the picture:
+every buffer carries the input of the frame that drew it, a copy hands it on (`RhiExecutor::pictureInputNs`), and
+`gsHwShownInputNs` is the shown buffer's.
+
+**The early picture** (`gs_hw.cpp`, `RhiExecutor::earlyPictureEnd` / `shownFbp`): when a frame begins with that copy -
+a plain 1:1 copy of the whole screen into its displayed buffer, recognised where `nativeFrameCopy` already does - and
+then draws into the copy's source, the source holds exactly what the next frame's copy will put on screen: the window
+shows it now, with its HUD layer and shape. A frame that draws into neither buffer keeps it (original timing's empty
+VBlanks); anything else - the copy left out, the displayed buffer drawn into after it, another buffer displayed -
+shows the displayed buffer as before. The game still copies and the motion blur still reads FBP 0: only the buffer the
+window shows changes. The same pictures, each a game frame sooner. `PS2X_HW_EARLY_PICTURE=0` is the switch back; with
+`PS2X_RHI_STATS=1` it counts, every 10 s, frames shown at once / kept / back to the displayed buffer / **changed before
+the next copy** (a picture shown early that the next frame altered before copying: not the PS2's; must be 0).
+
+Same Mac and display as section 34 (M5, Dell S2725QS at 120 Hz, 4K), ThinLTO, input to screen p50 / p95 in ms, measured
+to the picture on screen:
+
+| setting | early picture off (as the game was) | on |
+|---|---|---|
+| 60 fps, vertical sync on, window (`latency.py`'s default) | 33.9 / 42.2 | **17.3 / 22.5** |
+| Original timing (30 fps), window | 87.6 / 96.3 | **53.9 / 63.1** |
+| The user's own settings: full screen, vsync off, 3x, anisotropic 4x, 16:9 | 49.9 / 51.2 | **29.9 / 31.5** |
+
+With it on, other settings: 60 fps full screen (1x, 4:3) 22.7-28.3; **Display refresh (120)** window 12.6 / 21.6, full
+screen 20.9 / 29.6; the user's settings with vsync on 30.2 / 31.0, at 1x 24.5 / 24.7; 2x at Display refresh full
+screen is GPU bound (100 fps, 136 frames not shown, 29.3 / 43.2).
+
+Checked: the reference scenes with it off and on (`build/scenes/early_off`, `early_on`): the static ones the same
+(loading 0.03, pause map 0.13), the moving ones apart by their timing, the gameplay shot's HUD, radar, help text and
+subtitle all there. The counters over loading, flyover, cutscene, gameplay and the pause menu, in independent timing
+at 30 / 60 / 120 and original timing: 0 back to the displayed buffer, 0 changed. The movies go to the presenter, not
+through the GS buffers: untouched. `tools/regress.py`'s scenes step now checks the counters.
+
+**What is left at 60 fps** (window, on: 17.3 ms from the pad read): the game's frame with the render worker and GS stage
+4.2 ms, waiting for the main thread 2.1 (the frame lead's 1.5 ms margin), the main thread's recording and the GPU ~8,
+GPU done to screen 3.4. **Before the pad read** an input waits for the next frame's read: half a frame on average (8.3
+ms at 60, 4.2 at 120), not in these numbers. Nothing queues there: key events and the gamepad's snapshot are taken
+just before the game's frame starts (the frame lead's pump), the mouse's counts at the pad read itself, and GCMouse /
+GCController deliver on an input queue of their own, not the main thread's.
+
+Found on the way:
+- **Full screen shows a finished frame a refresh later than a window**: GPU done to screen ~8.3-10.5 ms against ~3.4
+  (`presentedTime`), at 60 and 120. The present margin doesn't move that refresh: margin 0 gave 8.35 (the 2 ms saved,
+  no slack kept), 5 ms 9.3, -3 ms a refresh more (13.5; 33.8 ms input to screen). Left at 2 ms. Whether the window's
+  refresh less is on the glass, or only in how `presentedTime` is reported for a composited window, is not known (a
+  camera on the display would tell).
+- **A higher frame rate is now less delay** - section 34 found the opposite on numbers that missed the frame, which is
+  twice as long at 60: Display refresh (120) is 12.6 / 20.9 ms (window / full screen) against 17.3 / 22.7-28.3 at 60,
+  and half the wait for the pad read. Only while the GPU keeps up with the refresh: at 2x and 3x on this 4K display
+  it does not. The default cap is the user's call (DECISIONS.md 2026-12-09, "The finished picture at once").
+- **With the user's settings the GPU is the largest part**: 12.3-15.7 ms a frame at 3x, 11.1 at 2x, 6.4 at 1x (full
+  screen 3840x2160, 16:9, no MSAA; anisotropic filtering makes no difference). It does not follow the pixel count -
+  1x draws a 796x448 frame in 6.4 ms, 2x four times the pixels in 11 - so a large part is fixed per frame. Where it goes
+  is the next thing to measure (Metal System Trace, `PS2X_GPU_TIMING=1`); the passes' tile stores and reloads at the
+  output's size are the suspect (section 32: 28 passes and a suspended one a frame). Every ms of it is a ms of delay.
+- Vertical sync off (the user's setting) is no quicker than on: 29.9 against 30.2 ms. Off, frames run on the timer, a
+  clock apart from the display's (section 33).
+
 ## Next
+
+- **Input delay: the GPU's fixed cost a frame at 4K** (section 35): 6.4 ms at 1x, 11 at 2x, 12-16 at 3x full screen on
+  an M5 - most of the delay left with high-resolution settings, and what keeps 2x / 3x from 120 fps. Measure the
+  passes (Metal System Trace), then fewer pass breaks / tile stores at the output's size.
 
 - **The heavy views (~120 fps)**: the game thread's chain submission there (1.4-1.6 ms: the VIF1 chain copy, the walker
   and the RSL observer, the write-watch fold) and the render worker's first stage (6 ms: RSL replay copying recorded

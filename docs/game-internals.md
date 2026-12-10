@@ -982,7 +982,12 @@ end, Im2D primitives drawn with the depth test off get the HUD's z (`VCS_HUD_RW=
   (x, y) for others (the zone name, fades): a vertex's whole-pixel position finds it again with either rounding.
 - The game draws the frame into the buffer at FBP 140 and copies it into the displayed one (FBP 0, DISPFB DBY = 2)
   with a plain full-screen copy in 40 strips (decal, no blending) at the start of the **next** frame. So what is shown
-  is the previous frame's FBP 140, HUD included.
+  is the previous frame's FBP 140, HUD included - **every picture reaches the screen a game frame after it was
+  finished** (on the PS2 too: the flip after the limiter's wait points DISPFB at FBP 0, which the next frame's list
+  refills). Found 2026-12-09 looking for the user's input delay: the display registers at a frame's end name FBP 0
+  while that frame's own picture sits finished in FBP 140, and the delay report, counting from that frame's pad read,
+  was a frame short. The renderer shows FBP 140 at the frame's end instead (the early picture, PERFORMANCE.md 35):
+  the same pictures, 16.7 ms sooner at 60 fps.
 - Just before the HUD, a full-screen draw writes Z = 0 everywhere (FBMSK 0xffffffff: Z only). HUD draws use ZTST
   ALWAYS (most) or GEQUAL with Z writes at z = 1.0 (help text, zone name): later depth-tested HUD draws do not overlap
   earlier ones. Blending is (Cs - Cd) * As + Cd or additive; no draw seen uses the destination alpha.
