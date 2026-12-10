@@ -8,6 +8,7 @@
 
 #include "game/vcs_aim.h"
 #include "game/vcs_carcam.h"
+#include "game/vcs_footcam.h"
 #include "game/vcs_freecam.h"
 #include "game/vcs_frontend.h"
 #include "platform/platform.h"
@@ -471,7 +472,7 @@ namespace vcs::input
                 // a hand on the mouse moves it more than a nudge of the desk does
                 keysUsed = keysUsed || std::fabs(dx) + std::fabs(dy) > 12.0f;
                 const bool on = m.mouseCamera && !blocked;
-                // up (+) for a mouse moved forward (SDL: y grows downwards); the game looks up for a stick pulled
+                // up (+) for a mouse moved forward (platform.h: y grows downwards); the game looks up for a stick pulled
                 // back (y > 0)
                 const float up = -dy * (m.mouseInvertY ? -1.0f : 1.0f);
                 g_mouse.x = g_mouse.y = 0.0f;
@@ -844,6 +845,22 @@ namespace vcs::input
                 s.format = "%d%%";
                 s.defaultValue = 100;
                 s.onChange = onChange;
+                settings::add(s);
+
+                s = {};
+                s.key = "mouse.foot_camera";
+                s.page = kKeys;
+                s.section = "Mouse";
+                s.label = "On-foot camera";
+                s.help = "Free: on foot the camera stays where the mouse or the right stick puts it, as in a PC game - it "
+                         "no longer swings round after him when he walks across the view or turns itself behind him (L1 "
+                         "still does). Movement follows the camera. Free with the mouse: the game's camera with a "
+                         "gamepad. Classic: the game's camera, which follows behind him.";
+                s.type = Type::Choice;
+                s.choices = {{"Free", 2}, {"Free with the mouse", 1}, {"Classic", 0}};
+                s.defaultValue = 2;
+                s.env = "VCS_FOOT_CAMERA";
+                s.onChange = [](int v) { footcam::setMode(static_cast<footcam::Mode>(v)); };
                 settings::add(s);
 
                 s = {};

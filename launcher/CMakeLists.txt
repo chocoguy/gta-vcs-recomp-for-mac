@@ -86,7 +86,7 @@ elseif(APPLE)
             COMMAND "${Python3_EXECUTABLE}" -I "${VCS_ROOT}/tools/shaders.py" header
                     --msl "${VCS_UI_COMPILED}/msl/ui_${stage}.metal" --name g_ui_${stage}_msl --source "${VCS_UI_HLSL}"
                     --entry ${stage}_main --out "${VCS_LAUNCHER_SHADERS}/ui_${stage}.msl.h"
-            DEPENDS "${VCS_UI_COMPILED}/msl/ui_${stage}.metal" "${VCS_ROOT}/tools/shaders.py" "${VCS_ROOT}/tools/hlsl_msl.py"
+            DEPENDS "${VCS_UI_COMPILED}/msl/ui_${stage}.metal" "${VCS_ROOT}/tools/shaders.py"
             COMMENT "msl ui_${stage}"
             VERBATIM)
     endforeach()

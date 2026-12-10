@@ -1148,10 +1148,30 @@ The repository is a port for Apple Silicon Macs only from here on (DECISIONS.md 
       `PS2X_HLE_VERIFY` / `PS2X_VU0_VERIFY`. Not run: the rig's gameplay checks (controls_check, hud_check, menu_check,
       trainer_check, saves.py) - this Mac has no Fort Baxter card yet (a save can't be made before the first mission is
       passed; a script-made one stays in that mission).
-- [ ] F3 - presentation on the display's clock (CAMetalDisplayLink)
-- [ ] F4 - the platform layer in AppKit / GameController / CoreAudio (no SDL3)
-- [ ] F5 - a PC-style on-foot camera
-- [ ] F6 - Metal features behind the RHI (MSL source, framebuffer fetch, pipeline cache)
+- [x] F3 - presentation on the display's clock (PERFORMANCE.md 34): host frames start their render budget before the
+      refresh they are for (a `CADisplayLink`), paced frames present with the layer's sync off (the compositor still
+      syncs), and the frame lead runs again (its build time read a recycled frame's stamp: it never ran). Input to
+      screen at 60 fps 35.1 / 43.5 -> 17.4 / 19.6 ms; at 120 48.8 -> 22.4 ms full screen. The default cap stays 60
+      (at 120 the compositor holds frames a refresh longer). Not run: `cruise.py` (needs a card), ProMotion.
+- [x] F4 - the platform layer in AppKit / GameController / CoreAudio, no SDL3 (`platform_macos.mm`, MACOS.md "The
+      platform layer"): the mouse's raw counts from GCMouse (`VCS_MOUSE_RAW=0`: the events' accelerated deltas), keys
+      from the event stream, gamepads and rumble through GameController / CoreHaptics, sound through a CoreAudio
+      output unit, Dear ImGui's macOS backend. Checked: scenes, intro movies with sound, a visible run, latency as
+      SDL3's (an A/B). Waiting for a play-test: real keyboard / mouse / pads, rumble, the mouse sensitivity.
+- [x] F5 - a free on-foot camera (Keyboard > **On-foot camera**: Free / Free with the mouse / Classic; Free by
+      default, the user's wish: "whenever the player moves by foot, the camera should be completely free"). A hook
+      before the follow-ped camera's update (`src/game/vcs_footcam.cpp`) moves where the camera stands with him (no
+      string), sets the cap of its turns to 0 (L1 let through) and clears the wall turn. Measured at 30 / 60 / 144 fps:
+      running sideways or ahead for 2 s the heading moves 0.000 rad (Classic: 2.5-3.1), the mouse's 400 counts exactly
+      -1.000 rad, the right stick and L1 as fast as before. `controls_check.py`: 82 / 82 from the user's card copy.
+- [x] F6 - Metal features behind the RHI (DECISIONS.md 2026-12-09 "Metal features"): hand-written MSL is the shader
+      source (`src/render/shaders/*.metal`), the GS pixel shader one function specialised by function constants (28
+      files before), `rhi::ShaderCode` naming a function and its constants; HLSL, the glslang / SPIRV-Cross build and
+      `compiled/` gone; `tools/shaders.py check` compiles every specialisation on the device (build.py when a .metal
+      changed). Checked: reference scenes (pause map 0.00, loading 0.03), `PS2X_HW_GATHER=verify` clean, GPU time and
+      latency as before. Measured and left out: a pipeline archive (macOS's cache: 5 ms of compiling a start),
+      framebuffer-fetch blending (no blend in the game needs it), DATE (the water; looks right without), the double
+      clear of new targets (rare: targets are reused).
 - [ ] F7 - the SwiftUI installer
 - [ ] F8 - docs, soak, final checks
 
@@ -1376,6 +1396,8 @@ The repository is a port for Apple Silicon Macs only from here on (DECISIONS.md 
 | `PS2X_HW_CB_DEDUPE=0`, `PS2X_HW_CB_LOG=1` | the GS draw / native constants written at every draw, as before 2026-11-02 (now only when they change); writes and skips every 5 s |
 | `PS2X_HW_SHADER_DEPTH=1` / `=0` | the GS pixel shader writes the depth (the default with D3D11 until 2026-11-04) / uses the rasterised depth, early depth rejection on (the default; PERFORMANCE.md 26, DECISIONS.md 2026-11-04) |
 | `PS2X_RHI_FULL_BARRIERS=1` | Vulkan: whole-pipeline barriers, as before the layout-based ones |
+| `VCS_MOUSE_RAW=0`, `VCS_MOUSE_RAW_SCALE=<f>`, `VCS_MOUSE_LOG=1`, `PS2X_SLEEP_SPIN_US=<us>` | the mouse's motion from the events (accelerated, as SDL3's) instead of GCMouse's raw counts; a factor on the raw counts; both sources' distance every 10 s; the spin at the end of a precise sleep (1000) - MACOS.md "The platform layer" |
+| `VCS_DISPLAY_LINK=0`, `VCS_PACED_SYNC=1`, `PS2X_PRESENT_MARGIN_US=<us>` | vertical sync on: host frames by the timer, not the display's refresh; the layer's own sync on as well for paced frames; the render budget's margin (2000) - PERFORMANCE.md 34 |
 | `PS2X_HOST_PACED=0`, `PS2X_FRAME_LEAD=0`, `PS2X_FRAME_LEAD_MARGIN_US=<us>` | frame-rate independent timing: the game's own deadline instead of the host's frames; no frame lead; the lead's margin (1500) - PERFORMANCE.md 19 |
 | `PS2X_WRITE_WATCH=1` (Linux) / `=0` (Windows) | the guest RAM write watch on Linux (opt-in there) / off on Windows - PERFORMANCE.md 20 |
 | `PS2X_HW_SPECIALISE=0` | the GS pixel shader's full version for every draw (not one per texture read; PERFORMANCE.md 18) |

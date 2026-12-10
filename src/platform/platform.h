@@ -1,6 +1,7 @@
 // Host platform layer: window, events, keyboard / mouse / gamepad, audio output, frame pacing and the Dear ImGui
 // frame. The runtime and the renderer talk to the host only through this header (docs/NATIVE_RENDERER.md);
-// platform_sdl3.cpp implements it with SDL3. No SDL, windows.h or graphics-API types appear here.
+// platform_macos.mm implements it with AppKit, GameController and CoreAudio. No Objective-C or graphics-API types
+// appear here.
 //
 // Threads: init / shutdown / pumpEvents / the frame calls and keyPressed belong to the main thread. The input
 // queries (keyDown, mouseDown, gamepad*) read a snapshot taken by pumpEvents and may be called from any thread

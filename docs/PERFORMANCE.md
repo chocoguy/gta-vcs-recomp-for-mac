@@ -992,6 +992,60 @@ What it shows:
 1.2-2.3, 554-1,324 draws (the M1's numbers in section 32 were 3.7-4.5 / 2.3-3.6 / 2.1-3.9). Reference scenes:
 `build/scenes/mac_base` (the build before the fork's changes).
 
+### 34. Apple Silicon: frames on the display's clock; the frame lead fixed (2026-12-09)
+
+Section 33's two causes, fixed, and a third found on the way. Same Mac, same tool (`tools/latency.py`), p50 / p95 in ms:
+
+| setting | before (33) | the lead fixed, timer | + display pacing, layer sync on | now: layer sync off |
+|---|---|---|---|---|
+| 60 fps, vertical sync on, window (the default) | 35.1 / 43.5 | 26.2 / 27.1 | 26.0 / 26.7 | **17.4 / 19.6** |
+| 60 fps, vertical sync on, full screen | - | - | 17.5 / 26.2 | 20.4-24.1 / 20.8-24.9 |
+| Display refresh (120), vertical sync on, window | 40.2-48.4 / 48.5 | - | 33.6 / 46.6 | **13.6-22.2 / 22.4-23.3** |
+| Display refresh (120), vertical sync on, full screen | 48.8 / 48.9 | - | 30.4 / 31.0 | **22.4 / 23.2** |
+| 60 fps, vertical sync off (never paced) | 28.0 / 36.4 | 17.3 / 22.1 | | |
+
+What changed:
+- **The frame lead never ran** (section 19's main fix - on this Mac, and by the code on every platform since 2026-11-13
+  at the latest). gs_hw noted a frame's build time (`gsHwFrameBuildNs`, input -> ready) from `m_frame->inputNs`, which
+  was only stamped after the queue wait just below: a recycled frame's stamp from two or three frames before, or 0. The
+  build time read 30-50 ms, a lead that long never fits before the next host frame, and `waitNextFrame` skipped it
+  (`PS2X_HOST_SPIKES` printed `lead 0` on all 1,469 frames). Every game frame was started at one host frame and taken
+  at the next: queued -> taken ~12 ms. Stamped once where the frame is finished now (the queue wait no longer hides in
+  input -> queued either): the lead runs on ~90% of frames, queued -> taken 2.1 ms, input -> GPU done 25 -> 13.5 ms.
+- **Host frames on the display's refresh** (`src/platform/display_link.mm`, `platform::waitForDisplay`): a
+  `CADisplayLink` of the window's view on a thread of its own reports each refresh and the period; with vertical sync
+  on, `waitNextFrame` starts each host frame its *render budget* before the refresh it is for - the main thread's work
+  (95th percentile of 64 frames, `ps2_runtime.cpp`) + the GPU's (95th percentile, the command buffers'
+  `GPUStartTime` / `GPUEndTime`) + 2 ms (`PS2X_PRESENT_MARGIN_US`) - on the display's grid, a whole number of refreshes
+  per frame at the cap, never a frame queued behind another (a frame that can't make its refresh goes to the next
+  one). The frame lead works unchanged inside it (the game's frame starts its build time before that). Hidden windows,
+  vertical sync off / tearing, no display link yet, or `VCS_DISPLAY_LINK=0`: the timer as before. The log says which
+  (`[platform] host frames paced by ...`).
+- **The layer's own vertical sync off for paced frames.** With `displaySyncEnabled = YES` Core Animation holds the
+  drawable for a vsync before the compositor takes it: a refresh more. Paced frames are already timed, so they present
+  at once with it off - the compositor still puts them on a refresh: the gaps between shown frames were whole refreshes
+  (8.333 / 16.667 ms) in the window and full screen alike, so no tearing. `VCS_PACED_SYNC=1`: the layer's sync on, the
+  drawable presented at the paced refresh (`presentDrawable:atTime:`) - 26.0 / 26.7 at 60 fps. The cost: the
+  compositor may replace a frame with a newer one before showing it - 6 of ~3,600 frames in one 120 fps window run,
+  none in the other runs (`not shown` in the timing line).
+
+What it showed on the way:
+- **The compositor's pipeline is the rest.** A frame finished just before a refresh reaches the screen one refresh
+  later at 60 fps on this 120 Hz display, two at 120 (the `shown after target` line in `PS2X_RHI_STATS` with
+  `VCS_PACED_SYNC=1`: 8.3 and 16.7 ms, exactly, every frame). Finishing earlier only waits longer (margin 3 / 5 / 7 ms:
+  19.8 / 22.0 / 24.0 GPU done -> screen at 120); finishing at the refresh misses it (margin 0: 25.0). Where in
+  `presentDrawable:atTime:` aims (1 ms before the refresh, a refresh and 1 ms before, no time) made no difference.
+- **So a higher frame rate is not less delay here**: Display refresh (120) is ~22 ms, 60 is ~17 ms. The default cap
+  stays 60 (DECISIONS.md 2026-12-09).
+- Not a backlog: a pacer step that left a refresh out when every recent frame was shown late (the backlog of section
+  19 at the display) changed nothing at 120 and cost frames at 60 - taken out.
+- `bench.py` (hidden: the timer, with the lead now running) against section 33's: the same frame rates and draws; the
+  game thread 2.9-4.6 ms a spot against 3.2-3.9, but a run with `PS2X_FRAME_LEAD=0` spread as wide (3.2-5.3) - the
+  Mac's clocks after an hour of test runs, not the change (`build/bench/m3`, `m3b`, `m3_nolead`).
+- Runs of one setting still differ by a refresh at times (60 fps full screen: 20.4, 20.7, 24.1 ms): where the
+  frames' finish lands against the compositor's latch. Next, if wanted: find that phase from `GPU done to screen`
+  (it is a whole number of refreshes plus the wait for the latch) and start the frames that much later.
+
 ## Next
 
 - **The heavy views (~120 fps)**: the game thread's chain submission there (1.4-1.6 ms: the VIF1 chain copy, the walker

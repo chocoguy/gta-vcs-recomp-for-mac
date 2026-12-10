@@ -27,8 +27,8 @@ import toolchain as tc  # noqa: E402
 
 # the CMake files with FetchContent_Declare that the build of the game and the recompiler uses (not ps2xStudio, which
 # is off; not ps2xAnalyzer, off since 2026-11-27 (VCS_BUILD_ANALYZER)): the platform layer's libraries, the
-# recompiler's, sse2neon (the SSE code through NEON). The shader compilers (tools/shader_tools.py) only serve
-# tools/shaders.py, which a player never runs: not bundled. The launcher downloads nothing.
+# recompiler's, sse2neon (the SSE code through NEON). The shaders are MSL compiled by the Metal device at run time (no
+# shader compiler since 2026-12-09). The launcher downloads nothing.
 CMAKE_FILES = [
     "src/platform/CMakeLists.txt",
     "third_party/PS2Recomp/ps2xRecomp/CMakeLists.txt",

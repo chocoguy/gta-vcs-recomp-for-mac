@@ -24,10 +24,10 @@ import rig  # noqa: E402
 
 ROOT = rig.ROOT
 SPOT = (575.0, 175.0, 0.0)  # bench.py's first city spot
-FIELDS = ("input to GPU done", "input to screen", "GPU done to screen", "GPU", "drawable wait")
+FIELDS = ("input to GPU done", "input to screen", "GPU done to screen", "GPU", "drawable wait", "shown after target")
 TIMING = re.compile(r"\[rhi\] metal timing ms: (.*); not shown (\d+)")
 STAGES = re.compile(r"\[gs-hw\] input delay by stage: input -> queued ([\d.]+) ms .*queued -> taken ([\d.]+) ms")
-SUMMARY = re.compile(r"avg ([\d.]+) p50 ([\d.]+) p95 ([\d.]+) max ([\d.]+) \((\d+)\)")
+SUMMARY = re.compile(r"avg (-?[\d.]+) p50 (-?[\d.]+) p95 (-?[\d.]+) max (-?[\d.]+) \((\d+)\)")
 
 
 def parse(text):

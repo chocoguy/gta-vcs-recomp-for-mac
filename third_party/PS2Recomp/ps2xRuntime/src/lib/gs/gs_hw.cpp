@@ -713,7 +713,7 @@ namespace
     // [gta-recomp] Execution on the renderer's RHI device (main thread). Render targets keep PS2 rows top-down
     // (texture row = PS2 row); the vertex shader flips Y for D3D's NDC.
     // ------------------------------------------------------------------------------------------------------
-    struct DrawConstants // render/shaders/gs_draw.hlsl, cbuffer Draw
+    struct DrawConstants // render/shaders/gs_draw.metal, struct Draw
     {
         float targetRtFix[4];
         int32_t tmeTfxTccFst[4];
@@ -728,7 +728,7 @@ namespace
         float filterDest[4]; // [gta-recomp] ... and the target's own scale xy (only its pixels a texel read takes are filtered)
     };
 
-    struct QuadConstants // render/shaders/gs_util.hlsl, cbuffer Quad
+    struct QuadConstants // render/shaders/gs_util.metal, struct Quad
     {
         float rect[4];
         float uvRect[4];
@@ -1572,7 +1572,7 @@ namespace
                 std::fprintf(stderr, "[draw] depth fill zbp=%u rows %u..%u width %u value %.6f\n", f.zbp, f.y0, f.y1, f.width, f.value);
         }
 
-        // [gta-recomp] The pixel shader variant for a draw's texture read (gs_draw.hlsl SAMPLE_MODE), from the constants the
+        // [gta-recomp] The pixel shader variant for a draw's texture read (gs_draw.metal kSampleMode), from the constants the
         // full shader branches on - the same path, so the same pixels; only the path's code, so fewer registers.
         // PS2X_HW_SPECIALISE=0: the full shader for every draw but the Gather ones (as before 2026-10-30)
         static uint8_t drawSampleMode(const DrawConstants &c)
@@ -2541,7 +2541,7 @@ namespace
             }
             // [gta-recomp] the same bilinear-filtered textures (power-of-two, no mip chain) on the exact path: the 2x2 texels by
             // Gather through a nearest sampler with their wrapping instead of four loads with the wrap worked out per tap -
-            // the same values, a fraction of the shader (gs_draw.hlsl mode 3). PS2X_HW_GATHER=0: the four loads; =verify: both,
+            // the same values, a fraction of the shader (gs_draw.metal mode 3). PS2X_HW_GATHER=0: the four loads; =verify: both,
             // a pixel whose texels differ drawn magenta (mode 4)
             static const int gather = [] {
                 const char *e = std::getenv("PS2X_HW_GATHER");
@@ -2681,7 +2681,7 @@ namespace
         std::unique_ptr<rhi::Sampler> m_point, m_linear;
         uint32_t m_msaa = 1, m_anisotropy = 0;           // [gta-recomp] GSHwOptions
         std::unique_ptr<rhi::Sampler> m_anisoSampler[2][2]; // [gta-recomp] [U repeat][V repeat]
-        std::unique_ptr<rhi::Sampler> m_gatherSampler[2][2]; // [gta-recomp] nearest, [U repeat][V repeat]: gs_draw.hlsl mode 3
+        std::unique_ptr<rhi::Sampler> m_gatherSampler[2][2]; // [gta-recomp] nearest, [U repeat][V repeat]: gs_draw.metal mode 3
         std::unique_ptr<rhi::Pipeline> m_blit, m_fillColor, m_fillDepth;
         std::unordered_map<uint32_t, std::unique_ptr<rhi::Pipeline>> m_drawPipelines;
         std::unordered_map<uint32_t, Rt> m_rts;
@@ -4358,12 +4358,15 @@ namespace
             shrinkTargets(); // [gta-recomp]
             {
                 m_frame->builtNs = steadyNs(); // [gta-recomp] the motion blur's frame history (blurHistoryPick)
+                // [gta-recomp] the input this frame was built on, stamped here: before, it was stamped after the queue
+                // wait below, so the build time read a recycled frame's old stamp (or 0), the frame lead's time was two
+                // or three host frames and it never ran (docs/PERFORMANCE.md 34)
+                m_frame->inputNs = PSPadBackend::lastInputNs();
                 noteFrameBuild(m_frame->inputNs, m_frame->builtNs); // [gta-recomp] input -> ready (gsHwFrameBuildNs), before any queue wait
                 std::unique_lock<std::mutex> lock(m_queueMutex);
                 // Don't let the game run more than a few frames ahead of the main thread.
                 const size_t depth = frameQueueDepth(); // [gta-recomp] gsHwSetShowEveryFrame
                 ps2x::waitFor(m_queueCv, lock, std::chrono::milliseconds(100), [&] { return m_queue.size() < depth; });
-                m_frame->inputNs = PSPadBackend::lastInputNs();
                 m_frame->queuedNs = steadyNs();
                 m_queue.push_back(std::move(m_frame));
             }

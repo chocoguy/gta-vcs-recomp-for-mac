@@ -1,218 +1,179 @@
 #!/usr/bin/env python3
-"""The Metal (MSL) shaders, compiled once and committed - no shader compiler on a player's machine
-(DECISIONS.md 2026-11-27). Standard library only.
+"""The Metal shaders. Since 2026-12-09 the hand-written MSL in src/render/shaders/*.metal is the source (DECISIONS.md;
+before, HLSL through glslang and SPIRV-Cross). The build embeds each file's text as a C header; the Metal device compiles
+it at run time (the Command Line Tools have no Metal compiler, a player's Mac needs none). Standard library only.
 
-    python tools/shaders.py build              compile every shader of the manifests into their compiled/ folders
-                                               (glslang + SPIRV-Cross from tools/shader_tools.py, built the first time)
-    python tools/shaders.py check [--rebuild]  are compiled/ current? (exit 0 / 1); --rebuild also compiles everything
-                                               and compares byte for byte (CI: the outputs are the same on every host)
-    python tools/shaders.py header --msl F.metal --name N --source S --out H [--entry E -D ...]
-                                               the C header the build includes (what tools/hlsl_msl.py writes from a
-                                               live compile)
-
-The manifests: src/render/shaders/shaders.txt (the game) and launcher/render/shaders.txt (the launcher) - one line per
-shader, `file entry profile name header [DEFINE=VALUE ...]`, and `target-env vulkan1.x`. Next to each, compiled/ holds
-msl/<header>.metal and manifest.json: the hash of what they were made from (the HLSL in the manifest's folder, the
-manifest, the converting scripts, the compilers' pins). glslang turns the HLSL into SPIR-V on the way (hlsl_spirv.py);
-the SPIR-V itself is no longer kept (the Vulkan backend went: DECISIONS.md 2026-12-08).
+    python3 tools/shaders.py check [--quiet]   compile every source and every specialisation of SPECIALISED on this Mac's
+                                               Metal device (a small helper built with Apple's clang): exit 1 on an
+                                               error; 0 with a note when there is no Metal device (a virtual Mac)
+    python3 tools/shaders.py header --msl F.metal --name N --out H [--source S --entry E]
+                                               the C header the build includes: N = the file's text (--source / --entry
+                                               only name it in the comment; the launcher's committed MSL uses them)
 """
 import argparse
-import hashlib
-import json
+import itertools
 import os
-import shutil
+import subprocess
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, HERE)
-import hlsl_msl  # noqa: E402
+SOURCES = os.path.join(ROOT, "src", "render", "shaders")
 
-MANIFESTS = ["src/render/shaders/shaders.txt", "launcher/render/shaders.txt"]
-# what the outputs depend on besides the manifest's own folder
-TOOL_INPUTS = ["tools/hlsl_spirv.py", "tools/hlsl_msl.py", "tools/shader_tools/CMakeLists.txt"]
+# The functions of each source and the function-constant values each is used with (rhi::ShaderCode::constants):
+# gs_draw_ps by sample mode 0..6, dual source, shader depth (render/gs_shaders.cpp)
+SPECIALISED = {
+    "gs_draw.metal": ["gs_draw_vs", "gs_world_vs", "gs_lit_vs"] +
+                     ["gs_draw_ps:%d,%d,%d" % c for c in itertools.product(range(7), (0, 1), (0, 1))],
+    "gs_util.metal": ["gs_quad_vs", "gs_blit_ps", "gs_fill_color_ps", "gs_fill_depth_ps"],
+    "present.metal": ["present_vs", "present_ps"],
+    "ui.metal": ["ui_vs", "ui_ps"],
+}
 
-
-class Shader:
-    def __init__(self, file, entry, profile, name, header, defines):
-        self.file, self.entry, self.profile, self.name, self.header, self.defines = file, entry, profile, name, header, defines
-        self.stage = "vert" if profile.startswith("vs") else "frag"
-        self.base = header[:-2] if header.endswith(".h") else header
-
-
-def read_manifest(path):
-    """(target env, [Shader])"""
-    target_env, shaders = "vulkan1.3", []
-    with open(path, encoding="utf-8") as f:
-        for number, line in enumerate(f, 1):
-            parts = line.split("#", 1)[0].split()
-            if not parts:
-                continue
-            if parts[0] == "target-env" and len(parts) == 2:
-                target_env = parts[1]
-            elif len(parts) >= 5:
-                shaders.append(Shader(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5:]))
-            else:
-                sys.exit("shaders: %s:%d: expected `file entry profile name header [DEFINE=VALUE ...]`" % (path, number))
-    return target_env, shaders
-
-
-def _show(path):
-    try:
-        return os.path.relpath(path, ROOT).replace(os.sep, "/")
-    except ValueError:  # another drive (a temporary folder)
-        return path
-
-
-def _text_bytes(path):
-    with open(path, "rb") as f:
-        return f.read().replace(b"\r\n", b"\n")  # a CRLF checkout is the same source
-
-
-def inputs_hash(manifest):
-    """SHA-256 over the manifest, every .hlsl below its folder and TOOL_INPUTS (line endings normalised)."""
-    folder = os.path.dirname(manifest)
-    files = [manifest] + [os.path.join(ROOT, t) for t in TOOL_INPUTS]
-    for base, dirs, names in os.walk(folder):
-        dirs[:] = sorted(d for d in dirs if d != "compiled")
-        files += [os.path.join(base, n) for n in sorted(names) if n.endswith(".hlsl")]
-    h = hashlib.sha256()
-    for path in files:
-        h.update(os.path.relpath(path, ROOT).replace(os.sep, "/").encode() + b"\0")
-        h.update(_text_bytes(path) + b"\0")
-    return h.hexdigest()
-
-
-def compiled_dir(manifest):
-    return os.path.join(os.path.dirname(manifest), "compiled")
-
-
-def outputs(manifest):
-    """{relative path in compiled/: Shader, kind}"""
-    _, shaders = read_manifest(manifest)
-    out = {}
-    for s in shaders:
-        out["msl/%s.metal" % s.base] = (s, "msl")
-    return out
+# The helper: compiles one source as the game does (rhi_metal.mm: MSL 3.0, fast math off) and makes each function,
+# specialised by int constants 0..n-1. Prints one line per failure.
+HELPER = r'''
+#import <Metal/Metal.h>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+int main(int argc, char **argv)
+{
+    @autoreleasepool
+    {
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        if (!device) { std::printf("no-device\n"); return 3; }
+        NSError *error = nil;
+        NSString *text = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:argv[1]] encoding:NSUTF8StringEncoding error:&error];
+        if (!text) { std::printf("error: cannot read %s\n", argv[1]); return 1; }
+        MTLCompileOptions *options = [MTLCompileOptions new];
+        options.mathMode = MTLMathModeSafe;
+        options.languageVersion = MTLLanguageVersion3_0;
+        id<MTLLibrary> library = [device newLibraryWithSource:text options:options error:&error];
+        if (!library) { std::printf("error: %s\n", error.localizedDescription.UTF8String); return 1; }
+        int failed = 0;
+        for (int i = 2; i < argc; ++i)
+        {
+            std::string spec = argv[i], name = spec, values;
+            const size_t colon = spec.find(':');
+            if (colon != std::string::npos) { name = spec.substr(0, colon); values = spec.substr(colon + 1); }
+            id<MTLFunction> fn = nil;
+            NSString *ns = [NSString stringWithUTF8String:name.c_str()];
+            if (values.empty())
+                fn = [library newFunctionWithName:ns];
+            else
+            {
+                MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
+                int index = 0;
+                for (size_t at = 0; at <= values.size(); ++index)
+                {
+                    size_t next = values.find(',', at);
+                    if (next == std::string::npos) next = values.size();
+                    int v = std::atoi(values.substr(at, next - at).c_str());
+                    [cv setConstantValue:&v type:MTLDataTypeInt atIndex:index];
+                    at = next + 1;
+                }
+                fn = [library newFunctionWithName:ns constantValues:cv error:&error];
+            }
+            if (!fn)
+            {
+                std::printf("error: %s: %s\n", spec.c_str(), error ? error.localizedDescription.UTF8String : "no such function");
+                ++failed;
+            }
+        }
+        return failed ? 1 : 0;
+    }
+}
+'''
 
 
-def compile_all(manifest, programs, into):
-    """Every output of the manifest into the folder `into`."""
-    _, shaders = read_manifest(manifest)
-    folder = os.path.dirname(manifest)
-    work = tempfile.mkdtemp(prefix="vcs_shaders_")
-    try:
-        for rel, (s, kind) in sorted(outputs(manifest).items()):
-            source = os.path.join(folder, s.file)
-            path = os.path.join(into, rel)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            msl = hlsl_msl.compile_msl(programs["glslang"], programs["spirv_cross"], s.stage, s.entry, s.defines,
-                                       source, work)
-            with open(path, "w", encoding="utf-8", newline="\n") as f:
-                f.write(msl)
-            print("[shaders] %s" % _show(path))
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+def helper():
+    """The helper's binary under build/ (made again when this script changes)."""
+    out_dir = os.path.join(ROOT, "build", "shader_check")
+    exe = os.path.join(out_dir, "msl_check")
+    if os.path.isfile(exe) and os.path.getmtime(exe) >= os.path.getmtime(os.path.abspath(__file__)):
+        return exe
+    os.makedirs(out_dir, exist_ok=True)
+    src = os.path.join(out_dir, "msl_check.mm")
+    with open(src, "w", encoding="utf-8") as f:
+        f.write(HELPER)
+    subprocess.check_call(["xcrun", "clang++", "-std=c++17", "-fobjc-arc", "-O1", src, "-o", exe,
+                           "-framework", "Metal", "-framework", "Foundation"])
+    return exe
 
 
-def _programs():
-    import toolchain as tc
-    import shader_tools
-    return shader_tools.ensure(tc.build_env())
-
-
-def build(manifests=None):
-    programs = _programs()
-    for rel in manifests or MANIFESTS:
-        manifest = os.path.join(ROOT, rel)
-        target = compiled_dir(manifest)
-        fresh = target + ".new"
-        shutil.rmtree(fresh, ignore_errors=True)
-        compile_all(manifest, programs, fresh)
-        with open(os.path.join(fresh, "manifest.json"), "w", encoding="utf-8", newline="\n") as f:
-            json.dump({"inputs": inputs_hash(manifest), "made_by": "tools/shaders.py build"}, f, indent=1)
-            f.write("\n")
-        shutil.rmtree(target, ignore_errors=True)
-        os.replace(fresh, target)
-        print("[shaders] %s: %d files" % (os.path.relpath(target, ROOT).replace(os.sep, "/"), len(outputs(manifest))))
-
-
-def stale(manifests=None):
-    """The manifests whose compiled/ does not match their inputs (or is missing files)."""
-    out = []
-    for rel in manifests or MANIFESTS:
-        manifest = os.path.join(ROOT, rel)
-        target = compiled_dir(manifest)
-        try:
-            with open(os.path.join(target, "manifest.json"), encoding="utf-8") as f:
-                recorded = json.load(f).get("inputs")
-        except (OSError, ValueError):
-            recorded = None
-        missing = [p for p in outputs(manifest) if not os.path.isfile(os.path.join(target, p))]
-        if recorded != inputs_hash(manifest) or missing:
-            out.append(rel)
-    return out
-
-
-def check(rebuild=False, warn=False, stamp=None, manifests=None):
-    bad = stale(manifests)
-    for rel in bad:
-        msg = "%s changed since compiled/ was made: run python tools/shaders.py build and commit compiled/" % rel
-        print(("warning: " if warn else "[shaders] ") + msg)
-    if rebuild and not bad:
-        programs = _programs()
-        for rel in manifests or MANIFESTS:
-            manifest = os.path.join(ROOT, rel)
-            fresh = tempfile.mkdtemp(prefix="vcs_shaders_check_")
-            try:
-                compile_all(manifest, programs, fresh)
-                for p in sorted(outputs(manifest)):
-                    with open(os.path.join(fresh, p), "rb") as a, open(os.path.join(compiled_dir(manifest), p), "rb") as b:
-                        if a.read() != b.read():
-                            print("[shaders] %s/compiled/%s differs from a fresh compile" % (os.path.dirname(rel), p))
-                            bad.append(rel)
-            finally:
-                shutil.rmtree(fresh, ignore_errors=True)
-    if stamp:
-        os.makedirs(os.path.dirname(os.path.abspath(stamp)), exist_ok=True)
-        with open(stamp, "w", encoding="utf-8") as f:
-            f.write("stale\n" if bad else "current\n")
+def check(quiet=False):
+    exe = helper()
+    bad = 0
+    for name, functions in sorted(SPECIALISED.items()):
+        path = os.path.join(SOURCES, name)
+        r = subprocess.run([exe, path] + functions, capture_output=True, text=True)
+        if r.returncode == 3:
+            print("[shaders] no Metal device here: not checked")
+            return True
+        if r.returncode != 0:
+            bad += 1
+            print("[shaders] %s:\n%s" % (name, r.stdout.strip()))
+        elif not quiet:
+            print("[shaders] %s: %d functions" % (name, len(functions)))
+    missing = sorted(n for n in os.listdir(SOURCES) if n.endswith(".metal") and n not in SPECIALISED)
+    for n in missing:
+        bad += 1
+        print("[shaders] %s is not listed in tools/shaders.py SPECIALISED" % n)
     if not bad:
-        print("[shaders] compiled shaders are current" + (" (and the same as a fresh compile)" if rebuild else ""))
-    return not bad or warn
+        print("[shaders] every shader compiles")
+    return bad == 0
+
+
+def check_if_changed():
+    """check() when a source changed since the last check that passed (tools/build.py); True when all is well."""
+    stamp = os.path.join(ROOT, "build", "shader_check", "passed")
+    newest = max([os.path.getmtime(os.path.join(SOURCES, n)) for n in os.listdir(SOURCES) if n.endswith(".metal")] +
+                 [os.path.getmtime(os.path.abspath(__file__))])
+    if os.path.isfile(stamp) and os.path.getmtime(stamp) >= newest:
+        return True
+    print("[build] shaders changed: compiling them on this Mac's Metal device")
+    if not check(quiet=True):
+        return False
+    os.makedirs(os.path.dirname(stamp), exist_ok=True)
+    with open(stamp, "w", encoding="utf-8") as f:
+        f.write("passed\n")
+    return True
 
 
 def header(a):
     with open(a.msl, encoding="utf-8") as f:
         msl = f.read()
-    hlsl_msl.write_header(a.out, a.name, msl, a.source, a.entry, a.defines)
+    delimiter = "vcs_msl"
+    if (")" + delimiter + '"') in msl:
+        sys.exit("shaders: the MSL holds the raw string's delimiter")
+    what = os.path.basename(a.source or a.msl) + (" (%s)" % a.entry if a.entry else "")
+    lines = ["// Generated by tools/shaders.py from %s - do not edit." % what,
+             "#pragma once",
+             'static const char %s[] = R"%s(%s)%s";' % (a.name, delimiter, msl, delimiter)]
+    tmp = a.out + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, a.out)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    b = sub.add_parser("build")
-    b.add_argument("--manifest", action="append", help="only this manifest (repository-relative)")
     c = sub.add_parser("check")
-    c.add_argument("--rebuild", action="store_true", help="also compile everything and compare")
-    c.add_argument("--warn", action="store_true", help="report stale outputs as a warning and exit 0 (the build)")
-    c.add_argument("--stamp", help="write this file (the build's dependency)")
-    c.add_argument("--manifest", action="append", help="only this manifest (repository-relative)")
+    c.add_argument("--quiet", action="store_true")
     h = sub.add_parser("header")
     h.add_argument("--msl", required=True)
     h.add_argument("--name", required=True)
-    h.add_argument("--source", required=True)
     h.add_argument("--out", required=True)
+    h.add_argument("--source", default="")
     h.add_argument("--entry", default="")
     h.add_argument("-D", dest="defines", action="append", default=[])
     a = ap.parse_args()
-    if a.cmd == "build":
-        build(a.manifest)
-    elif a.cmd == "check":
-        sys.exit(0 if check(a.rebuild, a.warn, a.stamp, a.manifest) else 1)
-    else:
-        header(a)
+    if a.cmd == "check":
+        sys.exit(0 if check(a.quiet) else 1)
+    header(a)
 
 
 if __name__ == "__main__":

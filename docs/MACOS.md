@@ -28,8 +28,8 @@ part of that check:
 | What | How |
 |---|---|
 | CMake, Ninja | any on PATH (Homebrew's, CMake.app), else Kitware's universal tarball / Ninja's mac zip into `build/build-tools` |
-| glslang, SPIRV-Cross (the Metal shaders) | not for a build since 2026-11-27: the MSL is committed (`src/render/shaders/compiled/msl`). Only `tools/shaders.py build`, after a shader edit, builds them (`tools/shader_tools.py`, ~1 min) |
-| SDL3, Dear ImGui, sse2neon | FetchContent, as on the other platforms |
+| Shader compilers | none since 2026-12-09: the hand-written MSL (`src/render/shaders/*.metal`) is the source, compiled by the Metal device at run time; `tools/shaders.py check` compiles it on this Mac's device at build time when it changed |
+| Dear ImGui, sse2neon | FetchContent (SDL3 went on 2026-12-09: the platform layer is AppKit / GameController / CoreAudio) |
 
 - **The compiler is Apple's clang only** (`toolchain.macos_compiler_defines`: `xcrun -f clang`). Homebrew's LLVM is
   never taken: its bitcode can't go through Apple's linker for ThinLTO.
@@ -49,14 +49,39 @@ part of that check:
 - The renderer is Metal (`[present] Metal on Apple M1` in the log; `[rhi] graphics cards, fastest first:` lists the
   GPU). `VCS_RHI=null` draws nothing (the CPU side alone). The window is a Retina window: it draws at the screen's own
   pixels.
-- **Shaders** are the one HLSL source as MSL text (`tools/hlsl_msl.py`: glslang -> SPIR-V, with the dual-source patch
-  of `hlsl_spirv.py` -> SPIRV-Cross; made once by `tools/shaders.py build` and committed), compiled by the OS at run time with fast math off (`MTLMathModeSafe`) - the
-  Command Line Tools have no Metal compiler. All of the game's 39 take ~50 ms on an M1.
+- **Shaders** are hand-written MSL since 2026-12-09 (`src/render/shaders`: `gs_draw.metal`, `gs_util.metal`,
+  `present.metal`, `ui.metal`), one library per file compiled by the OS at run time with fast math off
+  (`MTLMathModeSafe`) - the Command Line Tools have no Metal compiler. The GS pixel shader is one function specialised by
+  function constants (sample mode 0-6, dual source, shader depth: 28 specialisations, made as draws need them) where
+  there were 28 files. A first start after a shader change compiles for ~92 ms (M5), during loading; after that macOS's
+  own shader cache has them (5 ms a start).
 - **Vertical sync is on by default** on macOS (Display > Vertical sync; DECISIONS.md 2026-11-13); the log says
   `[rhi] metal: vertical sync on|off`.
 - **Hidden test runs** (`PS2X_HIDDEN=1`) draw into an offscreen back buffer, as with Vulkan.
 - **Threads**: macOS gives a `std::thread` 512 KB of stack. The game thread, the render worker and the GS stage are
   `ps2x::Thread`s with 16 MB, and ask for QoS user-interactive (performance cores).
+
+## The platform layer (no SDL since 2026-12-09)
+
+`src/platform/platform_macos.mm` implements `platform.h` with Apple's frameworks only (DECISIONS.md 2026-12-09):
+
+| Part | How |
+|---|---|
+| Window | an `NSWindow` whose content view's backing layer is the `CAMetalLayer` (`metalLayer()`), at the screen's own pixels; placement in vcs.ini's `window.*` in the same top-left desktop coordinates SDL used; macOS's own full screen (a Space of its own, the green button and Ctrl+Cmd+F too - `fullscreen()` reports what the window is); a menu with Hide, Quit (Cmd+Q: the runtime's own shutdown) and Minimize. Hidden test runs: no Dock icon, never shown |
+| Events | `pumpEvents` drains `nextEventMatchingMask` and reads each event before `sendEvent` (Dear ImGui's monitor sees them there). Nothing in it may ask the window server and wait: the cursor comes from `NSEvent.mouseLocation`, converted (the window's `mouseLocationOutsideOfEventStream` / `windowNumberAtPoint` waited up to 8 ms on some frames - measured with the pump timed) |
+| Keyboard | the key events' virtual key codes (physical positions, as SDL's scancodes), modifiers left and right apart from the flags' device bits; Caps Lock is a press per toggle. All keys up when the window loses the focus. Press-and-hold's accent picker is off for the process |
+| Mouse | **raw motion from GameController** (`GCMouse.mouseMovedHandler` on an input queue of its own, as it arrives): unaccelerated counts, the trackpad and a Magic Mouse included. The events' deltas (with the system's pointer acceleration, what SDL3 gave) are the fallback while no GCMouse reports, and with `VCS_MOUSE_RAW=0`. Capture: `CGAssociateMouseAndMouseCursorPosition(false)`, the cursor hidden and put in the window's middle. Buttons from `NSEvent.pressedMouseButtons` while over the window or captured; the wheel's notches as before (precise scrolling: a notch per 20 points). `VCS_MOUSE_RAW_SCALE=<f>` scales the raw counts; `VCS_MOUSE_LOG=1` prints both sources' distance every 10 s (their ratio is the sensitivity change) |
+| Gamepads | `GCController` (the first with an extended profile), read through `capture` once a pump; `buttonA/B/X/Y` by position as before; family from the profile class (DualSense / DualShock, Xbox) or the product category (Nintendo). Rumble through CoreHaptics: a looping continuous pattern per handle (left = the large motor, right = the small one; one engine when the pad has no handles), its intensity a dynamic parameter |
+| Sound | the default output unit (`kAudioUnitSubType_DefaultOutput`: follows the system's output device), 16-bit stereo at the runtime's rate converted by the unit, the device buffer set as SDL's hint did (1,024 frames; the log says what it got) |
+| Time | `steady_clock`; `delayPrecise` = `mach_wait_until` to 1 ms before, then a spin (`PS2X_SLEEP_SPIN_US`); the timer alone woke late often enough to put 5% of frames a refresh later. The process holds a latency-critical activity (no App Nap or timer coalescing) |
+| Dear ImGui | its macOS backend (`imgui_impl_osx.mm`, ARC); drawing stays the RHI's |
+
+Checked (2026-12-09): the reference scenes (pause map 0.13, as before), the intro movies (all pictures shown, at most
+0.07 s from the sound), a visible run quit through the control channel, `latency.py` against the SDL3 layer built
+again for an A/B - 60 fps windowed 17.4-20.0 / 25.6-28.4 ms against SDL3's 17.6-18.4 / 26.2-26.7 (the same within this
+Mac's spread), Display refresh full screen 21.5-22.2 / 22.4-30.7. Not checked here: real keyboard / mouse / gamepad
+input and rumble (test tools inject input above the platform layer, and no pad is attached), the mouse
+sensitivity with raw counts, the gameplay checks (no card on this Mac).
 
 ## Debugging
 

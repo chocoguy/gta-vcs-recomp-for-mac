@@ -182,11 +182,15 @@ namespace rhi
         uint32_t offset = 0;
     };
 
-    // A shader for this device: MSL text (src/render/shaders), compiled by the device.
+    // A shader for this device: a function of an MSL source (src/render/shaders/*.metal, compiled by the device once per
+    // source), specialised by int function constants 0..constantCount-1 ([[function_constant(i)]] in the source).
     struct ShaderCode
     {
-        const void *data = nullptr;
+        const void *data = nullptr; // the source's text
         size_t size = 0;
+        const char *function = nullptr;
+        int32_t constants[4] = {};
+        uint8_t constantCount = 0;
     };
 
     struct PipelineDesc

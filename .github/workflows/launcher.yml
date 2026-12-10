@@ -34,13 +34,13 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: build/build-tools
-          key: build-tools-macos-${{ hashFiles('tools/toolchain.py', 'tools/shader_tools/CMakeLists.txt') }}
+          key: build-tools-macos-${{ hashFiles('tools/toolchain.py') }}
 
       - name: Build the launcher
         run: python3 tools/build.py --launcher
 
       - name: Shaders
-        run: python3 tools/shaders.py check --rebuild
+        run: python3 tools/shaders.py check  # the MSL sources on the runner's device (a note when it has none)
 
       - name: Self-test
         run: |

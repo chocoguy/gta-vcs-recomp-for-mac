@@ -1,6 +1,6 @@
 # Controls
 
-Keyboard, mouse and a gamepad (anything SDL3 knows: Xbox, DualShock / DualSense, Switch Pro, ...) all drive the
+Keyboard, mouse and a gamepad (anything macOS's GameController framework knows: Xbox, DualShock / DualSense, Switch Pro, MFi, ...) all drive the
 same PS2 controller (DualShock 2, analog mode), so they can be mixed. Every binding can be changed in the settings
 menu (F2): the **Keyboard** and **Gamepad** pages (src/game/vcs_input.cpp).
 
@@ -107,7 +107,12 @@ as with L1). It does nothing of this while a control is bound to the wheel or wh
   a radian), moving the mouse forward looks up. Looking up / down goes through the game's own stick pitch, which has a
   top speed (about 1.5 rad/s at 100%); a faster movement still arrives, a few frames later. Turned toward a wall, the
   camera is pulled in toward the player, as the gamepad's is (`VCS_FOOT_WALL=0`: it stops at the wall's edge, as
-  before 2026-11-11). **In the scopes and free
+  before 2026-11-11). **On-foot camera** (Keyboard page; Free by default since 2026-12-09): Free keeps the camera
+  where the mouse or the right stick puts it - it no longer swings round after Vic when he runs across the view, turns
+  itself behind a walking player, or turns away from a wall he walks along; L1 still puts it behind him. Movement
+  follows the camera as always, so with the camera still a sideways key runs him straight across the screen. **Free
+  with the mouse**: the game's camera while a gamepad is the device in use. **Classic**: the game's camera (it follows
+  behind him). `VCS_FOOTCAM=0` leaves the hook out. **In the scopes and free
   aim** it turns the view itself too (above). **Behind a car, bike or boat** it turns the camera itself as well, and
   while the mouse moves the camera stays where it is put - the car neither drags it along nor pulls it back; **Car
   camera return** (1.5 s; 0.5-5 s or Never) after the mouse stops it eases back behind the vehicle (about 2 s) and the

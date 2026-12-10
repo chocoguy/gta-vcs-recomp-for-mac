@@ -1595,3 +1595,68 @@ guessed. Decided together (the plan's milestones M1-M8):
 - **A SwiftUI installer** in place of the C++ launcher, modelled on the user's MacAndreas launcher.
 
 What would change it: nothing planned - the other platforms live on in the upstream project.
+
+## 2026-12-09 - Frame rate cap: 60 stays the default
+
+The plan (M3) was to make **Display refresh** the default cap once frames were paced by the display. Measured, it
+isn't less delay: on the user's 120 Hz display the compositor shows a frame two refreshes after the one it was
+finished for at 120 fps and one at 60, so input to screen is ~22 ms at 120 and ~17 ms at 60 (PERFORMANCE.md 34). 120
+is smoother motion at twice the work, not quicker response, so it stays a choice (Display > Frame rate cap) and 60 the
+default. Paced frames present with the layer's vertical sync off (the compositor still syncs: measured, no tearing);
+`VCS_PACED_SYNC=1` is the switch back, `VCS_DISPLAY_LINK=0` the timer.
+
+What would change it: a display or macOS where the compositor's pipeline at the refresh rate is no deeper than at 60
+(ProMotion is not measured yet).
+
+## 2026-12-09 - The platform layer without SDL: what differs from the plan
+
+SDL3 is gone (the user's decision of 2026-12-08); `platform_macos.mm` implements `platform.h`. Where it differs from
+the plan, and why:
+
+- **Keys come from the event stream, not GCKeyboard.** The key events carry the same physical key codes, arrive in
+  the same pump, need nothing connected first and go away with the focus as they should; GCKeyboard would add a
+  second path with no gain in delay. GameController is used where it matters: the mouse (raw counts) and gamepads.
+- **The key names stay as they were** ("Enter", "Ctrl", "Alt", "Backspace"), though a Mac calls them Return,
+  Control, Option and Delete: menus and checks compare them. Changing them is a choice for later.
+- **The mouse's raw counts are not rescaled yet.** GCMouse gives counts without acceleration; how far a 100%
+  sensitivity turns per inch changes with that, and differently at each speed (acceleration was speed-dependent).
+  To be set with the user's play-test: `VCS_MOUSE_LOG=1` prints the two sources' ratio, `VCS_MOUSE_RAW_SCALE` tries
+  a factor, `VCS_MOUSE_RAW=0` is the old feel.
+- **Full screen is macOS's own** (a Space of its own), as SDL3 did by default here; the green button works too and
+  the setting follows what the window does.
+- **Nothing in the pump may wait for the window server**: two window queries for the cursor did, up to 8 ms on some
+  frames (found by timing the pump: MACOS.md "The platform layer").
+
+## 2026-12-09 - The on-foot camera is free by default
+
+The user, after trying the native mouse: the car camera "works as expected", but on foot "the camera wants to center"
+when Vic walks; "whenever the player moves by foot, the camera should be completely free and have no centering logic".
+Keyboard > **On-foot camera** is Free by default, for every device (the plan of 2026-12-08 had the gamepad stay
+Classic; the user's words cover moving on foot in general). **Free with the mouse** keeps the game's camera for the
+gamepad, **Classic** is the PS2's. The 2026-11-11 attempts (game-internals.md 12b, "Tried and taken out") changed how
+the keys steer; this one leaves the keys to the game - they follow the camera - and only takes the camera's own turns
+away. A gun fired from the hip no longer swings the camera behind him (it went through the same turn); L1 still does.
+
+## 2026-12-09 - Metal features (M6): what was done, what was measured and left out
+
+The plan's milestone 6 listed five items. Measured first on the user's M5; only what pays was built.
+
+- **Done: hand-written MSL is the source** (the user's choice of 2026-12-08). `src/render/shaders/gs_draw.metal`,
+  `gs_util.metal`, `present.metal`, `ui.metal`; the GS pixel shader is one function specialised by three function
+  constants (sample mode, dual source, shader depth) where 28 files were. Ported with the same expressions in the same
+  order, and checked against the SPIRV-Cross build (NATIVE_RENDERER.md "Shaders"). The HLSL, `hlsl_msl.py`,
+  `hlsl_spirv.py`, `shader_tools.py` and its glslang / SPIRV-Cross build, and `compiled/` are gone; the launcher keeps
+  its committed MSL until milestone 7 replaces it.
+- **Left out: a pipeline archive** (`MTLBinaryArchive`). macOS already caches compiled shaders and pipelines across
+  starts: a session compiled for 92 ms the first time after a shader change (during loading) and 5 ms on every start
+  after. An archive would save those 5 ms.
+- **Left out: framebuffer-fetch blending.** A survey of gameplay (game-internals.md 6e) found no blend with C = Ad and
+  no combination the fixed-function blend can't do; the one self-read a frame is a cheap copy. Doing the blend in the
+  shader would change nothing on screen and cost every blended draw a read.
+- **Left out for now: DATE.** It is used, by the water surface, and ignored by the hardware renderer; the water looks
+  right. Doing it needs the game's alpha kept in the shown picture (the renderer masks it there) and a reference to
+  prove the result (the CPU renderer is too slow to reach gameplay). Worth doing if water shows where it should not.
+- **Left out: the double clear and store intents.** A new colour target is cleared by the backend and again by
+  `makeTarget`, but targets are reused by size after the first frames; the GS depth buffers live across passes, so
+  memoryless depth would lose them.
+- **No `rhi::Caps`**: with nothing using framebuffer fetch or memoryless targets there is nothing for it to say.

@@ -1,5 +1,6 @@
-// Compiled shaders of the presenter (shaders/present.hlsl) and the HW GS renderer (shaders/gs_draw.hlsl,
-// shaders/gs_util.hlsl) for an RHI backend.
+// The shaders of the presenter (shaders/present.metal), Dear ImGui (shaders/ui.metal) and the HW GS renderer
+// (shaders/gs_draw.metal, shaders/gs_util.metal) for an RHI backend: functions of the MSL sources, gs_draw_ps specialised
+// by function constants.
 #pragma once
 
 #include "rhi/rhi.h"
@@ -12,8 +13,8 @@ namespace render
         rhi::ShaderCode worldVS;      // native VCS world draws
         rhi::ShaderCode litVS;        // native VCS lit / skinned models
         static constexpr int kSampleModes = 7;
-        // [SAMPLE_MODE][dual]: the GS pixel shader built for one way of reading the texture (gs_draw.hlsl; 0: every way,
-        // chosen per draw); dual: + the blend factor as the second output (Src1Alpha blending)
+        // [sample mode][dual]: the GS pixel shader specialised for one way of reading the texture (gs_draw.metal; 0: every
+        // way, chosen per draw); dual: + the blend factor as the second output (Source1Alpha blending)
         rhi::ShaderCode drawPS[kSampleModes][2];
         rhi::ShaderCode quadVS;
         rhi::ShaderCode blitPS;
@@ -23,7 +24,7 @@ namespace render
         rhi::ShaderCode presentPS;
         rhi::ShaderCode uiVS;         // Dear ImGui through the RHI (render/ui_renderer.cpp)
         rhi::ShaderCode uiPS;
-        // drawPS without the depth output (SHADER_DEPTH=0): the rasterised depth, early depth rejection on
+        // drawPS without the depth output (kShaderDepth 0): the rasterised depth, early depth rejection on
         rhi::ShaderCode drawPSNoDepth[kSampleModes][2];
     };
 

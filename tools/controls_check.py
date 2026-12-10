@@ -160,6 +160,66 @@ class Check:
         _, p1, h1 = self.cam()
         return (h1 - h0 + math.pi) % (2 * math.pi) - math.pi, p1 - p0
 
+    def free_foot_camera(self):
+        """Keyboard > On-foot camera (src/game/vcs_footcam.cpp): Free keeps the heading where it is while Vic runs across
+        the view or along it (Classic: the camera on its string swings round after him, ~1.4 rad/s), the mouse's turn
+        exact, the right stick and L1 still turn it."""
+        g = self.g
+
+        def angle(a, b):
+            return (b - a + math.pi) % (2 * math.pi) - math.pi
+
+        def hold(key, seconds=2.0):
+            h0 = self.cam()[2]
+            x0, y0, _ = g.player()[1]
+            g.cmd("key %s down" % key)
+            time.sleep(seconds)
+            g.cmd("key %s up" % key)
+            g.wait_frames(10)
+            x1, y1, _ = g.player()[1]
+            return angle(h0, self.cam()[2]), math.hypot(x1 - x0, y1 - y0)
+
+        got = {}
+        for mode in (2, 0):
+            self.setting("mouse.foot_camera", mode)
+            g.teleport(75.0, 175.0, -100.0)
+            time.sleep(2)
+            got[mode] = [hold("d"), hold("a")]
+            h0 = self.cam()[2]
+            for _ in range(40):
+                g.cmd("mouse 10 0")
+            g.wait_frames(10)
+            got[mode].append((angle(h0, self.cam()[2]), 0.0))
+            got[mode].append(hold("w"))
+        free, classic = got[2], got[0]
+        self.ok("free on-foot camera: still while he runs sideways and on",
+                all(abs(t) < 0.01 for t, _ in (free[0], free[1], free[3])) and min(d for _, d in free[:2]) > 5.0,
+                "right %+.3f (%.1f m), left %+.3f, forward %+.3f" % (free[0][0], free[0][1], free[1][0], free[3][0]))
+        self.ok("free on-foot camera: the mouse's turn exact", abs(free[2][0] + 1.0) < 0.005, "%+.3f" % free[2][0])
+        self.ok("classic on-foot camera: swings round after a sideways runner", classic[0][0] > 1.5 and classic[1][0] < -1.5,
+                "right %+.3f, left %+.3f" % (classic[0][0], classic[1][0]))
+        # the right stick and L1 still turn it (Free)
+        self.setting("mouse.foot_camera", 2)
+        g.cmd("gamepad on")
+        h0 = self.cam()[2]
+        g.cmd("gamepad rx 1")
+        time.sleep(0.5)
+        g.cmd("gamepad rx 0")
+        g.wait_frames(15)
+        stick = angle(h0, self.cam()[2])
+        for _ in range(40):
+            g.cmd("mouse 10 0")
+        g.wait_frames(10)
+        h0 = self.cam()[2]
+        g.cmd("gamepad lb 1")
+        time.sleep(0.3)
+        g.cmd("gamepad lb 0")
+        time.sleep(1.0)
+        l1 = angle(h0, self.cam()[2])
+        g.cmd("gamepad off")
+        self.ok("free on-foot camera: the right stick and L1 turn it", stick < -0.8 and l1 > 0.8,
+                "stick %+.3f, L1 %+.3f" % (stick, l1))
+
     def mouse_and_driving(self):
         """The mouse camera on foot (heading written in the game, pitch through the stick), right-click lock-on, and the
         Driving keys (W / S / Space as Cross / Square / R1 while driving only), checked in the camera and the car."""
@@ -1108,6 +1168,7 @@ class Check:
             self.ok("walk unbound", walk == "0", walk)
 
             self.mouse_and_driving()
+            self.free_foot_camera()
             self.free_aim()
             self.car_free_aim()
             self.forced_free_aim()

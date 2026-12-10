@@ -89,11 +89,8 @@ def main():
         sys.exit(install_clt())
     tc.fix_future_files()  # else Ninja re-runs CMake until it gives up (a release zip from another time zone)
     import shaders
-    changed = shaders.stale()
-    if changed:  # a shader edited: its committed MSL made again (the compilers are built the first time)
-        print("[build] shaders changed (%s): compiling their MSL - commit the compiled/ folders"
-              % ", ".join(changed))
-        shaders.build(changed)
+    if not a.launcher and not shaders.check_if_changed():  # a shader edited: compiled on this Mac's device first
+        tc.fail("a shader does not compile (above): src/render/shaders", "shader")
     if a.launcher:
         sys.exit(0 if build_launcher(env, a.verbose) else 1)
     if tc.macos_missing():

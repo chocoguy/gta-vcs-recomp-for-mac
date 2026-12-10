@@ -1226,7 +1226,7 @@ bool PS2Runtime::initialize(const char *title)
             std::cerr << "Failed to bind runtime core subsystems" << std::endl;
             return false;
         }
-        // [gta-recomp] Host window, input and audio through the platform layer (SDL3); PS2X_HIDDEN=1: no window on the
+        // [gta-recomp] Host window, input and audio through the platform layer (AppKit / GameController / CoreAudio); PS2X_HIDDEN=1: no window on the
         // desktop (runtime/ps2_control.h). The window is drawn through the RHI (D3D11 / Vulkan, render/presenter.h);
         // host frames are paced to 60/s by platform::waitNextFrame().
         platform::WindowDesc window;
@@ -3351,8 +3351,32 @@ void PS2Runtime::run()
         }
         ps2control::pump(capturePng, shootPng, [this] { requestStop(); });
         present::setFrameInputTime(gsHwShownInputNs()); // [gta-recomp] input-to-screen delay (PS2X_RHI_STATS)
+        present::setPresentTime(platform::presentTargetNs()); // [gta-recomp] shown at the refresh it was paced for
         present::present();
         spikeT[5] = SpikeClock::now();
+        // [gta-recomp] display-locked pacing (docs/PERFORMANCE.md 34): a host frame starts its render budget before the
+        // refresh it is for - this thread's work (the 95th percentile of the last 64 frames) + the GPU's + a margin
+        // (PS2X_PRESENT_MARGIN_US=<us>, 2000)
+        {
+            static const int64_t marginNs = [] {
+                const char *e = std::getenv("PS2X_PRESENT_MARGIN_US");
+                return (e && *e ? std::atoll(e) : 2000ll) * 1000ll;
+            }();
+            static std::array<int64_t, 64> works{};
+            static size_t workCount = 0;
+            static int64_t workP95 = 0;
+            works[workCount++ % works.size()] =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(spikeT[5] - spikeT0).count();
+            if (workCount % 8 == 0)
+            {
+                const size_t n = std::min(workCount, works.size());
+                std::array<int64_t, 64> sorted = works;
+                std::nth_element(sorted.begin(), sorted.begin() + (n * 95) / 100, sorted.begin() + n);
+                workP95 = sorted[(n * 95) / 100];
+            }
+            if (workP95 > 0)
+                platform::setRenderBudget(workP95 + present::gpuFrameNs() + marginNs);
+        }
         if (spikeMs > 0.0)
         {
             const auto ms = [](SpikeClock::time_point a, SpikeClock::time_point b) {

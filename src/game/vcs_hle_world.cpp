@@ -5,7 +5,7 @@
 // path's output (ST, RGBA, XYZF per vertex) - or for clipper packets the C++ clipper's GIF packets
 // (vcs_vu_clipper.cpp) - let the VU1 run, and compare. Reports every 10 s on stderr.
 // Default (PS2X_HLE=0 turns it off): draw world packets natively instead (GS::submitNative, vertex program vs_world in
-// src/render/shaders/gs_draw.hlsl): the VU1 program is skipped; culled packets draw nothing; packets the VU would
+// src/render/shaders/gs_draw.metal): the VU1 program is skipped; culled packets draw nothing; packets the VU would
 // clip go through the C++ clipper, whose GIF packets the GS gets as the VU's kicks (PS2X_HLE_CLIPPER=0: the VU1;
 // PS2X_HLE_CLIPPED=1: GPU clipping at the clip test's near / far planes - wrong in places, see drawNative).
 #include "runtime/ps2_hle_survey.h"
@@ -2073,7 +2073,7 @@ namespace
         }
         t_meshCapture = nullptr;
 
-        // constants (render/shaders/gs_draw.hlsl, cbuffer World), folded as the VU folds them
+        // constants (render/shaders/gs_draw.metal, struct Native), folded as the VU folds them
         Vec4 m[4];
         foldMatrix(vu, 28, m);
         float inv255;

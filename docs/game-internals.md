@@ -911,6 +911,16 @@ clipper read back from VU memory (`vcsclip::clipFromOutput`).
 - Textures: 83% PSMT4 + CT32 CLUT (world), CT32, T8, CT16; modulate / decal; repeat / clamp /
   region clamp; bilinear. Fog on most world geometry. CT32 / CT16 textures inside render targets
   = post effects. COLCLAMP on, no dithering, no FBA, no PABE.
+- **In gameplay** (2026-12-09, a survey counter in gs_hw at three city spots, noon and 23:00, 60 fps; for the plan of
+  framebuffer-fetch blending on Metal): 230-880 draws a frame, nearly all blended, **none with C = Ad** and no
+  combination fixed-function blending can't do; about one draw a frame samples its own target (a copy first,
+  gs_hw.cpp `feedbackCopy`). **DATE is used** (the "no DATE" above is the title / intro): 10-40 draw states a frame with
+  TEST.DATE = 1, DATM = 1 - all of one kind, textured blended triangle strips into the frame (FBP 0x8C, CT32) with the
+  alpha channel masked (FBMSK 0xFF000000), ZTST GEQUAL, ATST ALWAYS: **the water surface**. Skipped (a temporary switch),
+  the sea floor shows where the sea was (mean pixel difference 88 out at sea, 1.7-6 at the shore spots, 0.8-18 at
+  night). The hardware renderer ignores DATE (it draws them as if every pixel passed) and the water looks right in the
+  reference scenes and tours; what the test keeps out was not found - the CPU renderer (`PS2X_GS=cpu`, which
+  implements DATE) did not reach gameplay in 15 minutes for a reference.
 
 ### 6f. 2D: HUD, text, radar, menus, effects
 
@@ -2739,6 +2749,21 @@ timing at 60 fps; independent timing at 60 / 144 fps got through, by luck (below
     keeping one direction through every turn of the camera (the mouse then did not steer: "disconnected"), the keys
     following a camera that held still and then turned slowly, and the camera coming round behind where he travels
     with the keys keeping their heading through that turn only.
+  - **The free on-foot camera** (2026-12-09, the user's request on the Apple Silicon fork: "whenever the player moves
+    by foot, the camera should be completely free and have no centering logic"; `src/game/vcs_footcam.cpp`). Point (2)
+    above, kept on: a hook before FUN_0029DAB0 moves the source points +0x220 / +0x230 by the player's displacement
+    since the last update (none on the first frame back, or past 10 m in a frame), sets the cap at `0x487B5C` /
+    `0x487B98` to 0 and clears `0x487E54` (the wall turn) before every update, and zeroes the speeds +0x140 / +0x130
+    once when it takes over. The keys keep the game's rule (they follow the camera), unlike the three variants above.
+    Unlike behind a vehicle the speeds are not zeroed every update: the right stick's term goes through +0x140 and
+    would be cut to a fifth (the car camera's lesson); with the string and the cap gone nothing else feeds it. L1 (CPad
+    +0xA) is let through: the cap is given back from the press until `0x487E10` (a 32-bit word: `lw` / `sw` in the
+    generated code) is clear again; a gun fired from the hip, which sets `0x487E10` too, no longer turns the camera.
+    Measured with `controls_check.py` and a scratch run at 30 / 60 / 144 fps from a card after Soldier: running 2 s
+    sideways right, left or ahead, the heading moved 0.000 rad (Classic: +2.77 / -2.86 / +0.05 at 60 fps), Vic ran a
+    straight 9.1-9.5 m across the view (Classic: a circle, 5.1-5.5 m from where he started); the mouse's 400 counts
+    -1.000 rad (Classic: -0.97, and -0.78 at 144 fps, pulled back meanwhile); the right stick 0.5 s at full tilt
+    -1.21 / -1.27 / -1.32 rad (Classic the same), L1 +2.24 / +2.27 / +2.32 rad back behind him.
 - **The camera update** (2026-10-30, for the trainer's free camera; FUN_00378dd8 decompiled with `tools/eedecomp.py`):
   FUN_00378dd8 = CCamera::Process. At `0x378FC0` it calls **FUN_00294540 = CCam::Process** on the active CCam
   (`TheCamera + 0x70 + ActiveCam x 0x270`, ActiveCam = byte `TheCamera + 0x50`; the only caller), then

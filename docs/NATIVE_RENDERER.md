@@ -63,13 +63,16 @@ Rules:
   where a portable form exists. (As built: D3D11's DXBC at build time by Windows' d3dcompiler; SPIR-V by glslang and
   MSL by glslang + SPIRV-Cross, compiled once by `tools/shaders.py build` into `src/render/shaders/compiled` and
   committed - the list is `src/render/shaders/shaders.txt`. Edit an .hlsl, then build: tools/build.py compiles them
-  again when it sees the change; commit `compiled/` with the shader. DECISIONS.md 2026-11-27.)
+  again when it sees the change; commit `compiled/` with the shader. DECISIONS.md 2026-11-27. Since 2026-12-09 the
+  source is hand-written MSL, `src/render/shaders/*.metal`, and there is no shader compiler: DECISIONS.md 2026-12-09.)
 - The runtime reaches the platform and RHI through the host-backend seam it already
   has (`ps2_host_backend.h`); raylib is removed from it. Patches go in
   PS2RECOMP_PATCHES.md as usual. (Upstream's Vita build stops building; we don't
   ship it.)
 
 ### Platform layer: SDL3
+
+(Replaced on 2026-12-09 by AppKit / GameController / CoreAudio: `src/platform/platform_macos.mm`, docs/MACOS.md.)
 
 - Window (resizable, fullscreen, hidden for `--hidden` runs), event pump, keyboard,
   mouse, gamepads (SDL's controller database, better than raylib's), audio stream,
@@ -735,9 +738,15 @@ Checks still to do: picture against D3D11 on the same PC (scenes), validation cl
 `src/rhi/metal/rhi_metal.mm` (docs/MACOS.md; the plan in DECISIONS.md 2026-11-12). The Vulkan backend's behaviour,
 which is D3D11's, on Metal:
 
-- Shaders: the one HLSL source as MSL text (`tools/hlsl_msl.py`), compiled with `newLibraryWithSource` (fast math off),
-  one library per shader, entry `vcs_main`. cbuffer bN -> buffer N in both stages, tN / sN -> texture / sampler N,
-  vertex buffers at buffer 30. `gs_draw.hlsl` writes the point size from the vertex stage only (`VCS_POINT_SIZE`):
+- Shaders (since 2026-12-09): hand-written MSL, `src/render/shaders/*.metal`, compiled with `newLibraryWithSource`
+  (fast math off), one library per file; `rhi::ShaderCode` names a function of it and up to four int function
+  constants (`newFunctionWithName:constantValues:`; one function per source, name and values, cached). `gs_draw_ps` takes
+  the sample mode (0), dual source (1) and shader depth (2), and declares its second colour and its depth output
+  `[[function_constant(...)]]`. It is the HLSL's code with the same expressions in the same order: the reference
+  scenes matched the SPIRV-Cross build (the pause map 0.00, the loading screen 0.03, the moving scenes within their
+  usual spread), `PS2X_HW_GATHER=verify` found no texel differing at three city spots, and GPU time stayed 5.8-6.6 /
+  7.6 ms at 60 fps. Constant slot N -> buffer N in both stages, texture slot N -> texture / sampler N,
+  vertex data at buffer 30. `gs_draw.metal` writes the point size from the vertex stage only:
   Metal refuses a pixel input the vertex stage doesn't write, and a line pipeline whose vertex shader writes one with
   its input class set - so only points set `inputPrimitiveTopology`.
 - Pipelines are made at the first draw per (colour format, depth format, samples), as Vulkan's variants; depth states

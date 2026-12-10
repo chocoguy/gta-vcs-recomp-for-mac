@@ -2,9 +2,10 @@
 // ARC. It keeps D3D11's behaviour, which the renderer was written against (rhi_d3d11.cpp), as the Vulkan backend does:
 //
 // - Metal's clip space is D3D's (y up, depth 0..1, pixel centres at +0.5): no flip.
-// - Shaders are MSL text (tools/hlsl_msl.py: HLSL -> SPIR-V -> SPIRV-Cross), compiled here at run time with fast math
-//   off - the Command Line Tools have no Metal compiler, the OS does. Bindings follow the D3D registers: cbuffer bN ->
-//   [[buffer(N)]] in both stages, tN -> [[texture(N)]], sN -> [[sampler(N)]]; vertex buffers at buffer 30.
+// - Shaders are hand-written MSL (src/render/shaders/*.metal: one library per file, its functions specialised by
+//   function constants), compiled here at run time with fast math off - the Command Line Tools have no Metal compiler,
+//   the OS does (and caches the results). Bindings: constant slot N -> [[buffer(N)]] in both stages, texture slot N ->
+//   [[texture(N)]] and [[sampler(N)]]; vertex data at buffer 30.
 // - Unbound texture slots read zeros (a 1x1 black texture and a default sampler), as D3D's null views do; so does a
 //   texture that is also the pass's target.
 // - State (pipeline, buffers, textures, viewport, scissor) stays set across draws and passes, as in D3D11; beginPass
@@ -48,7 +49,7 @@ namespace rhi
         constexpr uint32_t kFrames = 2;             // frames in flight
         constexpr uint32_t kUniformSlots = 4;       // cbuffer b0..b3
         constexpr uint32_t kTextureSlots = 8;       // t0..t7 / s0..s7
-        constexpr uint32_t kVertexBufferIndex = 30; // tools/hlsl_msl.py
+        constexpr uint32_t kVertexBufferIndex = 30; // the vertex data, above the constant slots ([[stage_in]] reads it)
         constexpr size_t kRingChunk = 8u << 20;
         constexpr size_t kRingAlign = 256u;
 
@@ -575,12 +576,11 @@ namespace rhi
                 return s->state ? std::move(s) : nullptr;
             }
 
-            id<MTLFunction> function(const ShaderCode &code, const char *pipelineName)
+            // One library per source, compiled the first time a function of it is asked for (MSL 3.0, fast math off)
+            id<MTLLibrary> library(const ShaderCode &code, const char *pipelineName)
             {
-                if (!code.data || !code.size)
-                    return nil;
-                auto it = m_functions.find(code.data);
-                if (it != m_functions.end())
+                auto it = m_libraries.find(code.data);
+                if (it != m_libraries.end())
                     return it->second;
                 NSString *source = [[NSString alloc] initWithBytes:code.data
                                                             length:strnlen(static_cast<const char *>(code.data), code.size)
@@ -599,13 +599,45 @@ namespace rhi
                 options.languageVersion = MTLLanguageVersion3_0;
                 NSError *error = nil;
                 const auto start = std::chrono::steady_clock::now();
-                id<MTLLibrary> library = [m_device newLibraryWithSource:source options:options error:&error];
+                id<MTLLibrary> lib = [m_device newLibraryWithSource:source options:options error:&error];
                 m_compileMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-                id<MTLFunction> fn = library ? [library newFunctionWithName:@"vcs_main"] : nil;
-                if (!fn)
-                    std::fprintf(stderr, "[rhi] metal: shader of pipeline '%s' rejected: %s\n", pipelineName ? pipelineName : "?",
-                                 error ? [[error localizedDescription] UTF8String] : "no vcs_main");
-                m_functions[code.data] = fn;
+                if (!lib)
+                    std::fprintf(stderr, "[rhi] metal: shader source of pipeline '%s' rejected: %s\n",
+                                 pipelineName ? pipelineName : "?", error ? [[error localizedDescription] UTF8String] : "?");
+                m_libraries[code.data] = lib;
+                return lib;
+            }
+
+            // A function of a source, specialised by its constants (made once per source, function and values)
+            id<MTLFunction> function(const ShaderCode &code, const char *pipelineName)
+            {
+                if (!code.data || !code.size || !code.function)
+                    return nil;
+                std::string key(reinterpret_cast<const char *>(&code.data), sizeof(code.data));
+                key += code.function;
+                key.append(reinterpret_cast<const char *>(code.constants), code.constantCount * sizeof(int32_t));
+                auto it = m_functions.find(key);
+                if (it != m_functions.end())
+                    return it->second;
+                id<MTLLibrary> lib = library(code, pipelineName);
+                id<MTLFunction> fn = nil;
+                NSError *error = nil;
+                const auto start = std::chrono::steady_clock::now();
+                NSString *name = [NSString stringWithUTF8String:code.function];
+                if (lib && code.constantCount)
+                {
+                    MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+                    for (uint8_t i = 0; i < code.constantCount; ++i)
+                        [values setConstantValue:&code.constants[i] type:MTLDataTypeInt atIndex:i];
+                    fn = [lib newFunctionWithName:name constantValues:values error:&error];
+                }
+                else if (lib)
+                    fn = [lib newFunctionWithName:name];
+                m_compileMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                if (lib && !fn)
+                    std::fprintf(stderr, "[rhi] metal: function %s of pipeline '%s' failed: %s\n", code.function,
+                                 pipelineName ? pipelineName : "?", error ? [[error localizedDescription] UTF8String] : "none");
+                m_functions[key] = fn;
                 return fn;
             }
 
@@ -912,7 +944,15 @@ namespace rhi
                 endEncoders();
                 if (m_layer)
                 {
-                    const BOOL sync = mode == PresentMode::Vsync;
+                    // display-locked pacing (a present time given) times the frames itself: the layer's own vertical sync
+                    // off hands the drawable to the compositor at once, which still shows it on a refresh (measured: no
+                    // tearing, windowed or full screen) - one refresh sooner than with it on (docs/PERFORMANCE.md 34).
+                    // VCS_PACED_SYNC=1: the layer's sync on as well, presented at the paced time.
+                    static const bool pacedSync = [] {
+                        const char *e = std::getenv("VCS_PACED_SYNC");
+                        return e && e[0] == '1';
+                    }();
+                    const BOOL sync = mode == PresentMode::Vsync && (pacedSync || m_presentAtNs <= 0);
                     if (m_layer.displaySyncEnabled != sync || !m_syncReported)
                     {
                         m_layer.displaySyncEnabled = sync;
@@ -937,7 +977,20 @@ namespace rhi
                         {
                             const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                     std::chrono::steady_clock::now().time_since_epoch()).count();
-                            const CFTimeInterval at = CACurrentMediaTime() + static_cast<double>(m_presentAtNs - now) / 1e9;
+                            // 1 ms before it: a time exactly on the refresh can miss it by the link's jitter
+                            const CFTimeInterval at =
+                                CACurrentMediaTime() + static_cast<double>(m_presentAtNs - now - 1000000) / 1e9;
+                            // PS2X_RHI_STATS: how long after that refresh it was shown (the compositor's pipeline:
+                            // whole refreshes - one at 60 fps on 120 Hz here, two at 120)
+                            if (m_stats)
+                            {
+                                std::shared_ptr<Timing> timing = m_timing;
+                                const CFTimeInterval target = at + 0.001;
+                                [m_drawable addPresentedHandler:^(id<MTLDrawable> d) {
+                                  if (d.presentedTime > 0.0)
+                                      timing->shownLate(static_cast<int64_t>((d.presentedTime - target) * 1e9));
+                                }];
+                            }
                             [m_cmd presentDrawable:m_drawable atTime:at];
                         }
                         else
@@ -1319,7 +1372,7 @@ namespace rhi
             struct Timing
             {
                 std::mutex mutex;
-                std::vector<double> inputToGpuDoneMs, inputToScreenMs, gpuDoneToScreenMs, gpuMs, drawableWaitMs;
+                std::vector<double> inputToGpuDoneMs, inputToScreenMs, gpuDoneToScreenMs, gpuMs, drawableWaitMs, shownLateMs;
                 // GPUEndTime by frame serial, to pair a frame's presentation with its own GPU end
                 std::array<std::pair<uint64_t, CFTimeInterval>, 64> gpuEnds{};
                 uint64_t notPresented = 0;
@@ -1363,6 +1416,12 @@ namespace rhi
                         gpuDoneToScreenMs.push_back((shown - done.second) * 1e3);
                 }
 
+                void shownLate(int64_t ns)
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    shownLateMs.push_back(static_cast<double>(ns) / 1e6);
+                }
+
                 static std::string summary(std::vector<double> &v)
                 {
                     if (v.empty())
@@ -1383,14 +1442,15 @@ namespace rhi
                     std::lock_guard<std::mutex> lock(mutex);
                     std::fprintf(stderr,
                                  "[rhi] metal timing ms: input to GPU done %s; input to screen %s; GPU done to screen %s; GPU %s; "
-                                 "drawable wait %s; not shown %llu\n",
+                                 "drawable wait %s; shown after target %s; not shown %llu\n",
                                  summary(inputToGpuDoneMs).c_str(), summary(inputToScreenMs).c_str(), summary(gpuDoneToScreenMs).c_str(),
-                                 summary(gpuMs).c_str(), summary(drawableWaitMs).c_str(), static_cast<unsigned long long>(notPresented));
+                                 summary(gpuMs).c_str(), summary(drawableWaitMs).c_str(), summary(shownLateMs).c_str(), static_cast<unsigned long long>(notPresented));
                     inputToGpuDoneMs.clear();
                     inputToScreenMs.clear();
                     gpuDoneToScreenMs.clear();
                     gpuMs.clear();
                     drawableWaitMs.clear();
+                    shownLateMs.clear();
                     notPresented = 0;
                     calibrate();
                 }
@@ -1412,7 +1472,8 @@ namespace rhi
             bool m_syncReported = false; // the first frame's mode is logged, and every change after
             uint32_t m_width = 1, m_height = 1;
 
-            std::unordered_map<const void *, id<MTLFunction>> m_functions;
+            std::unordered_map<const void *, id<MTLLibrary>> m_libraries;
+            std::unordered_map<std::string, id<MTLFunction>> m_functions;
             std::unordered_map<uint32_t, id<MTLDepthStencilState>> m_depthStates;
             double m_compileMs = 0.0;
 
