@@ -25,14 +25,12 @@ signature verified inside it, the link and the window's layout there.
 """
 import argparse
 import hashlib
-import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tarfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deps  # noqa: E402
@@ -136,9 +134,13 @@ def copy_source(stage, ref, worktree):
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copy2(src, dst)
         return
-    data = git("archive", "--format=tar", ref)
-    with tarfile.open(fileobj=io.BytesIO(data)) as t:
-        t.extractall(stage, filter="data")
+    # git archive into macOS's own tar (bsdtar refuses absolute paths and ".." by itself): no tarfile, whose safe
+    # extraction filter the Command Line Tools' Python (3.9.6) doesn't have
+    archive = subprocess.Popen(["git", "-C", tc.ROOT, "archive", "--format=tar", ref], stdout=subprocess.PIPE)
+    unpack = subprocess.run(["/usr/bin/tar", "-x", "-f", "-", "-C", stage], stdin=archive.stdout)
+    archive.stdout.close()
+    if archive.wait() != 0 or unpack.returncode != 0:
+        tc.fail("could not unpack the source at %s (git archive / tar, above)" % ref, "release_failed")
 
 
 def build_launcher():
