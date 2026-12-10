@@ -35,3 +35,4 @@ __pycache__/
 /VCSLauncher
 /VCSLauncher.app
 /VCSLauncher.old
+third_party/parallel-gs/
