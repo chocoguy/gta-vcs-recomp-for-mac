@@ -52,7 +52,7 @@ choices).
 | `third_party/PS2Recomp/ps2xRuntime` | The runtime (EE, VIF, VU1, GS HW backend, IOP host, stubs); our changes marked `[gta-recomp]` |
 | `game/vcs/` | Recompiler config, function map, VU1 upload list |
 | `tools/` | Python 3 tools (standard library only) - see below |
-| `launcher/` | `VCSLauncher.app` (a CMake project of its own): disc, build tools, build, play - a front end over `tools/` (docs/LAUNCHER.md) |
+| `launcher/` | `VCSLauncher.app`, a SwiftUI app (`launcher/Sources/*.swift`, built by `tools/launcher_app.py` with swiftc): disc, Command Line Tools, build, play, saves, updates - a front end over `tools/` (docs/LAUNCHER.md) |
 
 ## Build and run
 
@@ -70,12 +70,14 @@ python tools/bench.py [OUT]                  # game-thread benchmark: fixed city
 python tools/cruise.py run [OUT] [ENV=VAL]   # stutter rig: the car along a fixed route at 144 km/h, every frame timed;
                                              # hitches with their texture / main-thread / game-thread cause (PERFORMANCE.md 21)
 python tools/clean.py [--apply] [--keep-days 7]   # delete test output in build/ (lists first; builds, saves, baselines kept)
-python tools/build.py --launcher             # the launcher (VCSLauncher.app in the root; no disc, ~20 s the first time)
+python3 tools/build.py --launcher            # the SwiftUI launcher (VCSLauncher.app in the root; swiftc, ~20 s; no disc)
 python3 tools/build.py --install-deps        # Apple's Command Line Tools (xcode-select --install: the launcher's button)
 python tools/build.py --recompile-if-needed  # recompile only when generated/ is stale (generated/recompile_stamp.json)
 python tools/doctor.py [--json]              # folder, compiler, disc, build state, the next step (the launcher reads --json)
 python tools/build_dir.py [check|set P|reset] # the build folder elsewhere (.vcs-build-dir, VCS_BUILD_DIR): tc.BUILD follows;
                                              # the test tools keep writing to build/ in the source folder
+tools/release.sh 0.4.0 [--dry-run]          # a release: checks, release.py signed (Developer ID) and notarized
+                                             # (frontline-notary), then the tag pushed and the GitHub release (gh)
 python3 tools/release.py [--ref vX | --worktree]   # the release's .dmg (build/dist): the app next to an Applications
                                              # link (tools/dmg.py writes the Finder layout; `dmg.py show X.dmg` prints
                                              # it); refuses game files. The number is VERSION (root; 0.3.0): bump it
@@ -155,12 +157,10 @@ player's card; `rig.default_save`).
   started on its own finds the disc.
 - The launcher (`launcher/`, docs/LAUNCHER.md) only runs `tools/`: build logic stays in Python, so a change to the
   pipeline is a change to the scripts. The tools print `@vcs {json}` event lines (`toolchain.event` / `stage` / `fail`
-  with a code) the launcher reads; keep them when changing a tool's output. `VCSLauncher --screenshot F.png
-  [--screen home|task|sheet:saves|gallery... --demo error --frames N --action build]` renders its window offscreen
-  (tests, docs; `--screen gallery` shows every widget); `--hidden --quit-after S` runs the real loop unshown and prints
-  its cost; `--self-test` is CI's check. The launcher's UI is immediate mode: never open a file dialog inside a frame
-  (`screens::runPending`), and keep it idle - no animation that runs forever while nothing happens, except Home's
-  backdrop (the user's wish, 2026-11-01: 30 fps, off while the game runs and with reduce motion; DECISIONS.md).
+  with a code) the launcher reads; keep them when changing a tool's output. `VCSLauncher --self-test [--out F]` is
+  CI's check (`--check`, `--build`, `--play` run the tools in a terminal). It builds with the Command Line Tools'
+  swiftc alone: no SwiftUI macros (`@State` needs Xcode's plugin; use `ViewState` with `@StateObject`), no Xcode
+  project.
 
 ## Release notes
 
@@ -182,9 +182,9 @@ itself ("GTA Vice City Stories Launcher vX"), so the file has no heading. Follow
   `(#N)`. Prefix a bullet that only applies to one mission with its name (`Farewell To Arms:`). Never use function names, addresses, environment variables or internal file names.
 - **Be honest:** if a fix couldn't be reproduced here, say it's hoped to fix the problem. Tell updaters about costs:
   a full rebuild, a large download (with its size), or a feature they'll only see from the next update on.
-- **Before tagging:** bump `VERSION` to the tag's number, and commit the notes in the same commit. Never put `[skip ci]`
-  in the message of the commit the `v*` tag points at: GitHub then skips the tag's workflow, so no release is made.
-  If that happens anyway, `gh workflow run launcher.yml --ref vX` builds and publishes it.
+- **Before releasing:** bump `VERSION` to the release's number, and commit the notes in the same commit; then
+  `tools/release.sh <version>` (it refuses otherwise) makes the notarized image, tags and publishes. CI no longer
+  publishes on a tag (the Developer ID is on the maintainer's Mac).
 
 ## Rules that keep things working
 
@@ -203,7 +203,8 @@ itself ("GTA Vice City Stories Launcher vX"), so the file has no heading. Follow
 5. **Patch scripts**: shell heredocs on this machine turn `\n` inside Python strings into real
    newlines and corrupt C++ string literals. Use the Edit tool, or write the script to a file first.
 6. **Scripts are Python 3, standard library only**, runnable from any shell; extend `tools/*.py`
-   (shared helpers in `tools/toolchain.py`) instead of adding shell scripts.
+   (shared helpers in `tools/toolchain.py`) instead of adding shell scripts. The one exception is `tools/release.sh`
+   (the user's request, 2026-12-09), a thin wrapper over `release.py`, `git` and `gh`.
 7. **Runtime changes** in `third_party/PS2Recomp` get a `[gta-recomp]` marker and a row in
    PS2RECOMP_PATCHES.md.
 8. **Commit** at every milestone / major change, with a message that says why. End commit messages

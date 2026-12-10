@@ -151,26 +151,13 @@ def write_build_info(iso):
         json.dump(info, f, indent=1)
 
 
-LAUNCHER_BUILD = os.path.join(tc.BUILD, "launcher")
 
 
 def build_launcher(env, verbose):
-    """launcher/ is a CMake project of its own (no generated code, no disc): build/launcher, the exe in the
-    repository root."""
-    tc.stage("launcher", "Building the launcher")
-    if tc.drop_foreign_cache(LAUNCHER_BUILD, os.path.join(tc.ROOT, "launcher")) or tc.stale_tools(LAUNCHER_BUILD) or \
-            tc.python_changed(LAUNCHER_BUILD) or not os.path.isfile(os.path.join(LAUNCHER_BUILD, "build.ninja")):
-        cmd = ["cmake", "-S", os.path.join(tc.ROOT, "launcher"), "-B", LAUNCHER_BUILD, "-G", "Ninja",
-               "-DCMAKE_BUILD_TYPE=Release"] + tc.compiler_defines(env) + tc.deps_defines() + tc.python_defines()
-        log = os.path.join(tc.BUILD, "configure_launcher.log")
-        if tc.run_with_progress(cmd, log, "[build] configure launcher", env=env) != 0:
-            print(tc.tail(log, 30))
-            tc.fail("CMake configure of the launcher failed (build/configure_launcher.log)", tc.configure_failure(log), log)
-    if not tc.cmake_build(env, "VCSLauncher", "build_launcher.log", verbose, build_dir=LAUNCHER_BUILD):
-        return False
-    exe = "VCSLauncher.app"
-    print("[build] ok: " + exe)
-    tc.event(result="ok", exe=exe)
+    """The SwiftUI launcher (launcher/Sources, docs/LAUNCHER.md): VCSLauncher.app in the repository's root, built by
+    tools/launcher_app.py with swiftc (no CMake, no disc)."""
+    import launcher_app
+    launcher_app.build()
     return True
 
 

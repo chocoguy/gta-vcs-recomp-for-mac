@@ -5,8 +5,8 @@
 //
 //   vcs.exe [path\to\Grand Theft Auto - Vice City Stories (USA).iso]
 //
-// Without an argument it uses "iso=" from vcs.ini next to the exe, then the
-// first *.iso in the exe's folder or the current folder.
+// Without an argument it uses "iso=" from vcs.ini next to the exe (VCS Launcher writes it). The disc is never
+// searched for (the user's decision, 2026-12-09).
 #include "ps2_runtime.h"
 #include "runtime/gs/gs_hw.h"
 #include "runtime/ps2_disc_image.h"
@@ -761,29 +761,11 @@ namespace
         });
     }
 
-    fs::path firstIsoIn(const fs::path &dir)
-    {
-        std::error_code ec;
-        for (const auto &entry : fs::directory_iterator(dir, ec))
-        {
-            std::string ext = entry.path().extension().string();
-            for (char &c : ext)
-                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (entry.is_regular_file() && ext == ".iso")
-                return entry.path();
-        }
-        return {};
-    }
-
     fs::path locateIso(int argc, char *argv[])
     {
         if (argc >= 2 && argv[1] && argv[1][0])
             return fs::u8path(argv[1]);
-        if (fs::path p = isoFromIni(exeDirectory() / "vcs.ini"); !p.empty())
-            return p;
-        if (fs::path p = firstIsoIn(exeDirectory()); !p.empty())
-            return p;
-        return firstIsoIn(fs::current_path());
+        return isoFromIni(exeDirectory() / "vcs.ini");
     }
 
     // Writes the guest ELF from the disc into the cache folder (runtime loads it from a file). 0, or vcs.exe's exit
@@ -839,8 +821,8 @@ int main(int argc, char *argv[])
         const fs::path isoPath = locateIso(argc, argv);
         if (isoPath.empty())
         {
-            std::cerr << "No disc image found. Pass your Vice City Stories (USA) .iso as the first argument,\n"
-                         "put iso=<path> in vcs.ini next to vcs.exe, or place the .iso next to vcs.exe."
+            std::cerr << "No disc image. Choose your Vice City Stories (USA) .iso in VCS Launcher, pass it as the first\n"
+                         "argument, or put iso=<path> in the vcs.ini next to vcs."
                       << std::endl;
             return vcs::disc::kExitNoDisc;
         }

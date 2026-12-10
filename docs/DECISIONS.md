@@ -1660,3 +1660,42 @@ The plan's milestone 6 listed five items. Measured first on the user's M5; only 
   `makeTarget`, but targets are reused by size after the first frames; the GS depth buffers live across passes, so
   memoryless depth would lose them.
 - **No `rhi::Caps`**: with nothing using framebuffer fetch or memoryless targets there is nothing for it to say.
+
+## 2026-12-09 - The SwiftUI launcher (M7)
+
+The user's decision of 2026-12-08: a native SwiftUI launcher like their MacAndreas one, in place of the C++ launcher
+with its own renderer (which existed for Windows and Linux too). What was decided while building it:
+
+- **Same contracts, new app.** `VCSLauncher.app` with the release's files in `Contents/Resources/release`, the
+  install folder, `python3 -B -I`, the `@vcs` events, `VCS_APP_BUNDLE`, `--self-test --out` and `--after-update`, so
+  `release.py`, `update.py`, `dmg.py` and CI work unchanged. The bundle id is the fork's,
+  `io.github.chocoguy.vcs-launcher`; the name stays VCS Launcher. The icon is the user's (`launcher/AppIcon.png`,
+  moved there from the repository's root).
+- **Built by swiftc from Python, not CMake** (`tools/launcher_app.py`): build logic stays in the tools, and the bundle
+  is a few files. Builds with the Command Line Tools alone, as the project's rule asks: that ruled out SwiftUI's
+  macros (`@State` is one in the macOS 27 SDK and its plugin ships only with Xcode); view-local state is an
+  `ObservableObject` instead.
+- **One window with a sidebar** (Play, Saves, Settings, Logs, Updates), grouped forms, macOS' own controls, light /
+  dark and accessibility from the system. The C++ launcher's moving Vice City backdrop, its odometer digits and
+  its own title bar did not come along; the flow (tools, disc, build, play) did, on one page.
+- **Update checks through `update.py`**, not a GitHub client in the app (MacAndreas has one): the tool already
+  does it and applies the update.
+- **The test modes `--screenshot` / `--hidden` are gone**: SwiftUI draws through AppKit; the window was checked with
+  computer use instead.
+
+## 2026-12-09 - The disc is never searched for; releases from release.sh, signed and notarized
+
+The user's decisions:
+
+- **No automatic lookup of the disc image.** The launcher no longer searches Downloads, Desktop, Documents and the
+  source folder for `.iso` files (which also made macOS ask for those folders), `toolchain.find_iso` no longer takes
+  a `*Vice City Stories*.iso` from the repository's root, and the game no longer takes the first `.iso` in its own
+  folder or the current one. The disc is the one the player gives: chosen or dropped in the launcher (kept as `iso=`
+  in the game's `vcs.ini`), an argument, or `VCS_ISO`.
+- **Releases come from `tools/release.sh`** on the maintainer's Mac, through a GitHub tag it creates and pushes, and
+  the release it publishes with `gh`. A shell script at the user's request (AGENTS.md rule 6's one exception), thin:
+  the work stays in release.py. CI stopped publishing on tags, so the two can't race.
+- **Signed with the Developer ID and notarized with the `frontline-notary` notarytool profile** (the one MacAndreas
+  uses; "Frontline" in the user's words - no profile of that exact name exists). The hardened runtime needs no
+  entitlements: the launcher only starts processes (Python, the game) that are not loaded into it. Replaces the ad hoc
+  signature of 2026-11-12 for releases; players no longer need *Open Anyway*.

@@ -1172,7 +1172,14 @@ The repository is a port for Apple Silicon Macs only from here on (DECISIONS.md 
       latency as before. Measured and left out: a pipeline archive (macOS's cache: 5 ms of compiling a start),
       framebuffer-fetch blending (no blend in the game needs it), DATE (the water; looks right without), the double
       clear of new targets (rare: targets are reused).
-- [ ] F7 - the SwiftUI installer
+- [x] F7 - the SwiftUI launcher (docs/LAUNCHER.md, DECISIONS.md 2026-12-09): `launcher/Sources` (~1,900 lines of
+      Swift) in place of the C++ launcher (~18,000 lines with its renderer and Windows / Linux code), modelled on
+      MacAndreas - a sidebar of Play / Saves / Settings / Logs / Updates, every button one of `tools/`. Built by
+      `tools/launcher_app.py` with the Command Line Tools' swiftc (no Xcode; no `@State`, whose macro needs Xcode's
+      plugin). The contracts kept: `Contents/Resources/release`, the install folder, `python3 -B -I`, `@vcs` events,
+      `VCS_APP_BUNDLE`, `--self-test --out`, `--after-update`; the icon from `launcher/AppIcon.png`. Checked: self-test,
+      `release.py --worktree` (6 MB image, its self-test in a fresh install folder), every page by computer use, a
+      build from the window, Cancel stopping the whole tree in under a second.
 - [ ] F8 - docs, soak, final checks
 
 ## Useful switches

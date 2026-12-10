@@ -1,31 +1,27 @@
 # The launcher (docs/LAUNCHER.md): built and self-tested on every change to it or the tools it runs, on macOS (Apple
-# Silicon - the only platform since 2026-12-08: DECISIONS.md). On a tag v*, it makes the release's disk image
-# (tools/release.py: source, launcher, the libraries - no game code, which only ever exists on a player's Mac) and
-# `publish` puts it on a GitHub release.
+# Silicon - the only platform since 2026-12-08: DECISIONS.md). Releases are made on the maintainer's Mac by
+# tools/release.sh (signed with the Developer ID, notarized, then the tag and the GitHub release): a manual run here
+# makes an ad hoc signed disk image as an artifact for testing, and a tag publishes nothing.
 name: launcher
 
 on:
   push:
     branches: [main]
     paths: ["launcher/**", "tools/**", "src/disc/**", "src/util/sha1.h", ".github/workflows/launcher.yml"]
-    tags: ["v*"]
   pull_request:
     paths: ["launcher/**", "tools/**", "src/disc/**", "src/util/sha1.h", ".github/workflows/launcher.yml"]
-  # a manual run makes the release's disk image as an artifact for testing; only a tag publishes
+  # a manual run makes the release's disk image (ad hoc signed) as an artifact for testing
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  # macOS on Apple Silicon (docs/MACOS.md): VCSLauncher.app with Apple's clang, Metal and Core Text; its shader is the
-  # committed MSL, checked against a fresh compile (tools/shaders.py, the compilers cached). A virtual Mac may have no Metal
-  # device: the self-test then reports the renderer as skipped (VCS_SELFTEST_NO_GPU) instead of failing.
+  # macOS on Apple Silicon (docs/MACOS.md): VCSLauncher.app, the SwiftUI launcher, built with swiftc
+  # (tools/launcher_app.py); the game's MSL shaders compiled on the runner's device when it has one (tools/shaders.py).
   macos:
     # the macOS 26 SDK (the deployment target since 2026-12-08)
     runs-on: macos-26
-    env:
-      VCS_SELFTEST_NO_GPU: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,55 +50,16 @@ jobs:
           python3 tools/deps.py list
           /usr/bin/python3 -I tools/doctor.py --json > /dev/null
 
-      - name: Screenshots
-        continue-on-error: true # no Metal device on some virtual Macs
-        run: |
-          mkdir -p "$RUNNER_TEMP/shots"
-          for screen in home gallery setup:disc setup:tools sheet:settings; do
-            ./VCSLauncher.app/Contents/MacOS/VCSLauncher --screenshot "$RUNNER_TEMP/shots/${screen/:/-}.png" --screen "$screen"
-          done
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: launcher-macos-screenshots
-          path: ${{ runner.temp }}/shots
-          if-no-files-found: ignore
-
-      # the disk image (the app next to an Applications link), self-tested as a player starts it. A manual run makes it
-      # too, as an artifact: only a tag publishes
+      # the disk image (the app next to an Applications link), self-tested as a player starts it: a manual run's
+      # artifact, signed ad hoc (tools/release.sh makes the notarized one)
       - name: Release app
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch'
         run: python3 tools/release.py --ref ${{ github.ref_name }} --launcher VCSLauncher.app
 
       - uses: actions/upload-artifact@v4
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: release-macos
           path: |
             build/dist/*.dmg
             build/dist/*.dmg.sha256
-
-  # The title as every release has it; the notes from docs/releases/<tag>.md when the tag has one (written for players),
-  # else GitHub's generated list.
-  publish:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [macos]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: release-*
-          path: dist
-          merge-multiple: true
-
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          ls -l dist
-          notes="docs/releases/${{ github.ref_name }}.md"
-          if [ -f "$notes" ]; then notes_arg=(--notes-file "$notes"); else notes_arg=(--generate-notes); fi
-          gh release create "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" \
-            --title "GTA Vice City Stories Launcher ${{ github.ref_name }}" "${notes_arg[@]}"

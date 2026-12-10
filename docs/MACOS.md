@@ -100,10 +100,10 @@ sensitivity with raw counts, the gameplay checks (no card on this Mac).
 
 ## The launcher
 
-`VCSLauncher.app` (`python3 tools/build.py --launcher`, ~20 s; its shader is committed MSL): Cocoa, Metal and
-Core Text, no third-party code (docs/LAUNCHER.md "macOS"). The window keeps macOS' traffic lights over the UI's own
-title bar. Its Build tools step installs the Command Line Tools (`build.py --install-deps` runs `xcode-select
---install`). `--self-test` and `--screenshot` work as on the other platforms.
+`VCSLauncher.app` (`python3 tools/build.py --launcher`, ~20 s): a SwiftUI app since 2026-12-09, built by the Command
+Line Tools' `swiftc` and put together by `tools/launcher_app.py` (docs/LAUNCHER.md). Its Play page has macOS install
+the Command Line Tools (`xcode-select --install`) before anything needs Python. `--self-test` is CI's and
+`release.py`'s check.
 
 ## How the Mac does what the other platforms did
 
@@ -140,5 +140,5 @@ title bar. Its Build tools step installs the Command Line Tools (`build.py --ins
 | NEON path for `vu1v` | not needed now: `vu1_programs=0` in play (the native draws replace them) |
 | `cruise.py` (stutter), fewer pass suspends | to do (cruise needs a card) |
 | Profiler (Mach thread sampling) | done |
-| Release: `release.py --platform macos` (an ad-hoc signed `VCSLauncher.app` in a disk image, next to a link to Applications - `tools/dmg.py`), `update.py`, a CI job | done here (2026-11-14): the image (45 MB; the zip before it was 66) made, self-tested as a player starts it, mounted and checked (signature, link, layout) and opened in Finder: the two icons side by side, the volume with the launcher's icon. Found on the way: the self-test's `update.py install` wrote `__pycache__` into the bundle and broke its signature - the zip had shipped that way; the launcher now runs the bundle's scripts with `-B`. `update.py apply --zip X.dmg` replaces a bundle in place (not run against a real GitHub release yet); the CI job is written but hasn't run on GitHub |
+| Release: `release.py --platform macos` (since 2026-12-09 `tools/release.sh`: Developer ID signed and notarized - docs/LAUNCHER.md; before, an ad-hoc signed `VCSLauncher.app` in a disk image, next to a link to Applications - `tools/dmg.py`), `update.py`, a CI job | done here (2026-11-14): the image (45 MB; the zip before it was 66) made, self-tested as a player starts it, mounted and checked (signature, link, layout) and opened in Finder: the two icons side by side, the volume with the launcher's icon. Found on the way: the self-test's `update.py install` wrote `__pycache__` into the bundle and broke its signature - the zip had shipped that way; the launcher now runs the bundle's scripts with `-B`. `update.py apply --zip X.dmg` replaces a bundle in place (not run against a real GitHub release yet); the CI job is written but hasn't run on GitHub |
 | The tools on macOS' own Python (3.9.6, the Command Line Tools') | every tool parses; doctor.py runs |

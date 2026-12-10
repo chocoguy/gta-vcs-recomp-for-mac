@@ -2,11 +2,16 @@
 """Make a release: the macOS disk image - the source, the launcher and the libraries, everything but the game.
 
     python3 tools/release.py [--ref TAG | --worktree] [--version X] [--launcher APP] [--out DIR]
+                             [--identity auto|NAME] [--notary-profile NAME]
 
     --ref TAG       the source at a tag or commit (git archive; default HEAD)
     --worktree      the working tree as it is, uncommitted files included (tracked + untracked, not ignored) - tests
     --version X     the release's number (default: VERSION in the repository; a version tag must match it)
     --launcher APP  a VCSLauncher.app built elsewhere (CI); default: python3 tools/build.py --launcher
+    --identity      sign with a Developer ID Application certificate (auto: the keychain's; default: ad hoc), the
+                    hardened runtime on and a secure timestamp; the disk image is signed too
+    --notary-profile  notarize the signed image with this notarytool keychain profile (tools/release.sh: the
+                    frontline-notary profile) and staple its ticket to it
 
 Writes build/dist/VCS-Recomp-<version>-macos-arm64.dmg and its .sha256 (docs/MACOS.md): a disk image that opens as
 a Finder window with VCSLauncher.app next to a link to Applications, to drag it there (tools/dmg.py; DECISIONS.md
@@ -42,6 +47,72 @@ FORBIDDEN_NAME = re.compile(r"(?i)(\.iso|\.gzf|\.chd|\.cso|\.cue)$|(^|/)(SLUS|SL
 
 def git(*args, **kw):
     return subprocess.run(["git", "-C", tc.ROOT] + list(args), check=True, capture_output=True, **kw).stdout
+
+
+def developer_id():
+    """The keychain's Developer ID Application identity ("" when there is none)."""
+    out = subprocess.run(["/usr/bin/security", "find-identity", "-v", "-p", "codesigning"], capture_output=True,
+                         text=True).stdout
+    m = re.search(r'"(Developer ID Application: [^"]+)"', out)
+    return m.group(1) if m else ""
+
+
+def macho_files(folder):
+    """Mach-O files among the release's files: notarization refuses an image holding one that isn't signed."""
+    magics = {b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
+    found = []
+    for d, _, names in os.walk(folder):
+        for n in names:
+            path = os.path.join(d, n)
+            try:
+                with open(path, "rb") as f:
+                    if f.read(4) in magics:
+                        found.append(os.path.relpath(path, folder))
+            except OSError:
+                pass
+    return found
+
+
+def sign_app(app, identity):
+    """The app signed: ad hoc ("-"), or with a Developer ID, the hardened runtime and a secure timestamp
+    (notarization needs both). Its executable first, then the bundle (which seals the release's files)."""
+    exe = os.path.join(app, "Contents", "MacOS", "VCSLauncher")
+    if identity == "-":
+        args = ["--force", "--sign", "-", "--timestamp=none"]
+    else:
+        args = ["--force", "--sign", identity, "--options", "runtime", "--timestamp"]
+    for target in (exe, app):
+        if subprocess.run(["/usr/bin/codesign"] + args + [target]).returncode != 0:
+            tc.fail("codesign failed for %s (above)" % target, "release_failed")
+    if subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app]).returncode != 0:
+        tc.fail("the app's signature doesn't verify (above)", "release_failed")
+
+
+def notarize(image, profile):
+    """Apple's notary service through notarytool (the keychain profile holds the credentials), then the ticket stapled
+    to the image, so Gatekeeper accepts it offline too."""
+    print("[release] notarizing %s (profile %s; this takes a few minutes)" % (os.path.basename(image), profile))
+    r = subprocess.run(["/usr/bin/xcrun", "notarytool", "submit", image, "--keychain-profile", profile, "--wait",
+                        "--output-format", "json"], capture_output=True, text=True)
+    try:
+        answer = json.loads(r.stdout)
+    except ValueError:
+        answer = {}
+    status = answer.get("status", "")
+    print("[release]   %s: %s" % (answer.get("id", "?"), status or r.stderr.strip() or r.stdout.strip()))
+    if status != "Accepted":
+        log = os.path.join(DIST, "notary-log.json")
+        if answer.get("id"):
+            subprocess.run(["/usr/bin/xcrun", "notarytool", "log", answer["id"], "--keychain-profile", profile, log])
+        tc.fail("notarization failed (%s)%s" % (status or "no answer", "; Apple's log: " + log if answer.get("id") else ""),
+                "release_notarize")
+    if subprocess.run(["/usr/bin/xcrun", "stapler", "staple", image]).returncode != 0:
+        tc.fail("stapling the ticket failed (above)", "release_notarize")
+    if subprocess.run(["/usr/bin/xcrun", "stapler", "validate", image]).returncode != 0:
+        tc.fail("the stapled ticket doesn't validate (above)", "release_notarize")
+    if subprocess.run(["/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature",
+                       "--verbose=2", image]).returncode != 0:
+        tc.fail("Gatekeeper doesn't accept the image (above)", "release_notarize")
 
 
 def repository():
@@ -183,11 +254,17 @@ def release_macos(a, ref, version):
         json.dump({"version": version, "repository": repository(), "commit": commit, "platform": "macos",
                    "files": files + ["RELEASE.json"]}, f, indent=0)
     guard(payload)
-    # ad-hoc: no Apple Developer ID yet (players allow the app once in System Settings > Privacy & Security)
-    if subprocess.run(["/usr/bin/codesign", "--force", "--deep", "--sign", "-", "--timestamp=none", app]).returncode != 0:
-        tc.fail("codesign failed (above)", "release_failed")
-    if subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app]).returncode != 0:
-        tc.fail("the app's signature doesn't verify (above)", "release_failed")
+    binaries = macho_files(payload)
+    if binaries:
+        tc.fail("programs among the release's files (notarization refuses unsigned ones): " + ", ".join(binaries[:10]),
+                "release_failed")
+    identity = a.identity
+    if identity == "auto":
+        identity = developer_id()
+        if not identity:
+            tc.fail("no Developer ID Application certificate in the keychain", "release_sign")
+    print("[release] signing: %s" % ("ad hoc" if identity == "-" else identity))
+    sign_app(app, identity)
     self_test_app(app)
     os.makedirs(a.out, exist_ok=True)
     out = os.path.join(a.out, name + ".dmg")
@@ -203,6 +280,13 @@ def release_macos(a, ref, version):
         os.remove(out)
         tc.fail("the disk image: " + "; ".join(problems), "release_failed")
     shutil.rmtree(stage)
+    if identity != "-":
+        if subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity, "--timestamp", out]).returncode != 0:
+            tc.fail("signing the disk image failed (above)", "release_sign")
+    if a.notary_profile:
+        if identity == "-":
+            tc.fail("notarizing needs a Developer ID signature: add --identity auto", "release_notarize")
+        notarize(out, a.notary_profile)
     digest = hashlib.sha256(open(out, "rb").read()).hexdigest()
     with open(out + ".sha256", "w", encoding="utf-8") as f:
         f.write("%s  %s\n" % (digest, os.path.basename(out)))
@@ -219,6 +303,8 @@ def main():
     ap.add_argument("--launcher")
     ap.add_argument("--allow-dirty", action="store_true", help="package --ref even with uncommitted changes")
     ap.add_argument("--out", default=DIST)
+    ap.add_argument("--identity", default="-", help="auto, a Developer ID Application name, or - (ad hoc)")
+    ap.add_argument("--notary-profile", help="notarytool keychain profile (tools/release.sh: frontline-notary)")
     a = ap.parse_args()
 
     ref = a.ref or "HEAD"
